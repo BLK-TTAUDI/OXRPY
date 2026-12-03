@@ -8,5 +8,4 @@ venv/
 .pytest_cache/
 .env
 .pypirc
-.claude/
 .coverage
