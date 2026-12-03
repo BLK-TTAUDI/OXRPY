@@ -6,6 +6,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      codeql: # its steps must all be the same version, so update them together
+        patterns: ["github/codeql-action/*"]
   - package-ecosystem: pip
     directory: /
     schedule:
