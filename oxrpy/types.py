@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 #: ``[x, y, z]`` in studs.
 Position = List[float]
 
-TeamName = Literal["Civilian", "Police", "Ambulance", "Highways", "Fire", "Jailed"]
+TeamName = Literal["Civilian", "Police", "Ambulance", "Highways", "Fire", "Dispatch", "Jailed"]
 
 
 # --------------------------------------------------------------------------- top level
@@ -103,6 +103,19 @@ class CivilianJob(TypedDict, total=False):
     Stage: Optional[str]
 
 
+class TeamRank(TypedDict, total=False):
+    """Someone's rank on the team they're on (not their staff rank)."""
+
+    Rank: int
+    Name: str
+
+
+class Uniform(TypedDict, total=False):
+    Custom: bool
+    Id: str
+    Name: str
+
+
 class Player(TypedDict, total=False):
     """One entry in ``Players``."""
 
@@ -111,6 +124,9 @@ class Player(TypedDict, total=False):
     DisplayName: str
     Team: Optional[str]
     Callsign: Optional[str]
+    TeamRank: Optional[TeamRank]
+    TeamXP: Optional[int]
+    Uniform: Optional[Uniform]
     Rank: Optional[str]
     RankId: Optional[str]
     Position: Optional[Position]
@@ -346,6 +362,132 @@ class Incidents(TypedDict, total=False):
     Units: List[IncidentUnit]
     Operators: List[Dict[str, Any]]
     Timeline: List[Dict[str, Any]]
+
+
+class Callout(TypedDict, total=False):
+    """One entry in ``Callouts``: an NPC callout for Police, Ambulance or Highways."""
+
+    Id: str
+    Key: str
+    Team: str
+    Type: str
+    Priority: int
+    Position: Optional[Position]
+    StartedAt: int
+    ArrivedBy: Optional[int]
+    Responders: List[int]
+    IncidentId: Optional[str]
+    ForDispatch: bool
+    JointWith: Optional[str]
+
+
+class DispatchCall(TypedDict, total=False):
+    Id: str
+    Key: Optional[str]
+    Type: str
+    Team: Optional[str]
+    Priority: int
+    Stage: Literal["Ringing", "On call", "Waiting", "Dispatched", "En route", "On scene"]
+    Place: str
+    Position: Optional[Position]
+    AnsweredBy: Optional[int]
+    DispatchedBy: Optional[int]
+    Crews: List[str]
+    Responders: List[int]
+    Assigned: List[int]
+    CreatedAt: int
+    OnSceneAt: Optional[int]
+    Training: bool
+
+
+class DispatchCrew(TypedDict, total=False):
+    Id: str
+    Callsign: str
+    Name: str
+    Kind: str
+    Team: str
+    Status: str
+    Position: Optional[Position]
+    IncidentId: Optional[str]
+    EtaSeconds: Optional[int]
+
+
+class Dispatch(TypedDict, total=False):
+    """``Dispatch``: the Dispatch team's NPC 999 calls and crews. The game only shows these to
+    dispatchers."""
+
+    Calls: List[DispatchCall]
+    Crews: List[DispatchCrew]
+
+
+class Bollard(TypedDict, total=False):
+    """One entry in ``Bollards``."""
+
+    Name: str
+    State: Literal["Up", "Lowering", "Down", "Raising"]
+    LoweredFor: Optional[str]
+    Position: Optional[Position]
+
+
+# --------------------------------------------------------------------------- MapKit
+
+
+class MapSave(TypedDict, total=False):
+    """One of the server's saved maps."""
+
+    Id: str
+    Name: str
+    Count: int
+    Updated: int
+
+
+class MapKit(TypedDict, total=False):
+    """``Map``: what staff have built onto the map, and the saves it's kept in."""
+
+    Active: Optional[str]
+    ActiveName: Optional[str]
+    Dirty: Optional[bool]
+    Count: Optional[int]
+    Max: int
+    MaxSlots: int
+    Busy: Optional[Literal["Loading", "Saving"]]
+    Startup: Optional[str]
+    Slots: List[MapSave]
+
+
+class MapItem(TypedDict, total=False):
+    """One item on the map, from ``get_map_items``."""
+
+    Uid: str
+    Id: str
+    X: float
+    Y: float
+    Z: float
+    Yaw: float
+    Tilt: float
+    Roll: float
+    Value: Any
+    Scale: List[float]
+    Props: Dict[str, Any]
+
+
+class MapItemsPage(TypedDict, total=False):
+    Page: int
+    Pages: int
+    Count: int
+    Items: List[MapItem]
+
+
+class MapShare(TypedDict, total=False):
+    """What ``peek_map`` finds in a share code. ``CanSign`` and ``CanVehicle`` are ``True``, or why
+    the custom designs can't be added to your server."""
+
+    Name: str
+    Count: int
+    Sign: Any
+    Vehicle: Any
+    CanSign: Any
+    CanVehicle: Any
 
 
 # --------------------------------------------------------------------------- server

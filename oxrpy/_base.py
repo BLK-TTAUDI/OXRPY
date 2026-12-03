@@ -21,7 +21,7 @@ from urllib.parse import quote, urlsplit
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from . import __version__
-from .commands import CommandHelpers
+from .commands import CommandHelpers, _int_range, _target
 from .errors import (
     AuthenticationError,
     BadRequestError,
@@ -49,8 +49,9 @@ BASE_URL = "https://api.oxfd.re/v1"
 SECTIONS = (
     # Live
     "Players", "Tracks", "Vehicles", "World", "Teams", "Queue", "Robberies", "Atms",
-    "Incidents", "Fires", "Medical", "Trees", "TrafficLights", "Doors", "Radio", "Jobs",
-    "Bounties", "Economy", "Trailers", "Placeables", "PlaceablesSummary",
+    "Incidents", "Callouts", "Dispatch", "Map", "Fires", "Medical", "Trees", "TrafficLights",
+    "Bollards", "Doors", "Radio", "Jobs", "Bounties", "Economy", "Trailers", "Placeables",
+    "PlaceablesSummary",
     # Server
     "Staff", "Groups", "Bans", "Settings", "Catalogue",
     # Logs
@@ -155,6 +156,17 @@ def _check_result(result: Any) -> Any:
     if isinstance(result, dict) and str(result.get("Status", "")).lower() == "failed":
         raise CommandFailedError(result)
     return result
+
+
+def _json_answer(result: Any) -> Any:
+    """The JSON in the ``Message`` of a command that answers with data (``map items``)."""
+    _check_result(result)
+    if str(result.get("Status", "")).lower() == "pending":
+        raise OxfordAPIError("The server took too long to answer the command; try again shortly")
+    try:
+        return json.loads(result.get("Message") or "")
+    except ValueError:
+        raise OxfordAPIError(f"The command's answer wasn't JSON: {str(result.get('Message'))[:200]!r}") from None
 
 
 def _check_base_url(base_url: str) -> str:
@@ -597,6 +609,15 @@ class BaseClient(CommandHelpers):
         """
         return self._section("Incidents", max_age=max_age)
 
+    def get_map(self, *, max_age: float = 0) -> Any:
+        """MapKit: the save that's on the map now, how many items are on it, and the server's
+        saves (only the saves while offline; ``None`` without MapKit). The items themselves are
+        in :meth:`get_map_items`.
+
+        With ``max_age``, answers from ``api.latest`` without a request if it's that fresh.
+        """
+        return self._section("Map", max_age=max_age)
+
     # Server
     def get_staff(self, *, max_age: float = 0) -> Any:
         """``{ OwnerId, Staff: [...], Ranks: [...] }``.
@@ -731,6 +752,18 @@ class BaseClient(CommandHelpers):
             return results
 
         return self._call(self._command_spec({"commands": commands}), finish)
+
+    def get_map_items(self, page: int = 1) -> Any:
+        """One page (up to 200) of what's on the map now (MapKit): ``{ Page, Pages, Count, Items }``.
+        ``iter_map_items`` goes through them all. This is a command, so the server must be online
+        and it counts towards the command limits."""
+        return self._call(self._command_spec({"command": f"map items {_int_range(page, 1, 10 ** 6, 'page')}"}),
+                          _json_answer)
+
+    def peek_map(self, code: str) -> Any:
+        """What's in a map share code (``M-7K2QX9``), before you import it with :meth:`import_map`:
+        its ``Name``, ``Count`` of items, and the custom signs and vehicles that come with it."""
+        return self._call(self._command_spec({"command": f"map peek {_target(code, 'code')}"}), _json_answer)
 
     def execute_command(self, command: str) -> Any:
         """Old name for :meth:`run_command`."""

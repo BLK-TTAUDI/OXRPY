@@ -13,12 +13,16 @@ from __future__ import annotations
 import json
 import re
 from datetime import timedelta
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Iterable, List, Mapping, Optional, Sequence, Union
 
 TEAMS = ("Civilian", "Police", "Ambulance", "Highways", "Fire")
+#: Dispatch can be sent announcements, but players can't be put on it.
+ANNOUNCE_TEAMS = (*TEAMS, "Dispatch")
 EMERGENCY_TEAMS = ("Police", "Ambulance", "Fire", "Highways")
 WEATHER = ("Clear", "Rain", "Snow", "Thunderstorm")
 TOOLS = ("megaphone", "firestarter", "lectern", "flag", "staffcuffs")
+#: The most items ``map place``, ``map move`` and ``map remove`` take at once.
+MAX_MAP_ITEMS = 500
 ALERT_STYLES = {"normal": "alert", "yellow": "yellowalert", "red": "redalert"}
 
 _DURATION = re.compile(r"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?$", re.IGNORECASE)
@@ -72,6 +76,35 @@ def _number(value: Any, what: str) -> str:
         return f"{float(value):g}"
     except (TypeError, ValueError):
         raise ValueError(f"{what} must be a number, got {value!r}") from None
+
+
+def _slot(value: Target) -> str:
+    """A map save: its number in the list, its Id, or its name (quoted if it has spaces)."""
+    text = _text(value, "slot")
+    if " " not in text:
+        return text
+    if '"' in text:
+        raise ValueError(f"A name with quotes in it can't be sent; use the save's Id instead: {value!r}")
+    return f'"{text}"'
+
+
+def _json(value: Any, what: str) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{what} can't be sent as JSON: {exc}") from None
+
+
+def _map_items(items: Iterable[Mapping[str, Any]], *needed: str) -> str:
+    """Up to 500 items as JSON, checked for the fields they must have."""
+    items = [items] if isinstance(items, Mapping) else list(items)
+    if not 1 <= len(items) <= MAX_MAP_ITEMS:
+        raise ValueError(f"items must have from 1 to {MAX_MAP_ITEMS} items in it, got {len(items)}")
+    for item in items:
+        missing = [key for key in needed if not isinstance(item, Mapping) or item.get(key) is None]
+        if missing:
+            raise ValueError(f"Every item needs {', '.join(needed)}; {', '.join(missing)} missing from {item!r}")
+    return _json(items, "items")
 
 
 def format_duration(duration: Union[str, int, timedelta, None]) -> str:
@@ -263,7 +296,7 @@ class CommandHelpers:
 
     def team_announce(self, team: str, message: str, *, check: bool = True) -> Any:
         """An announcement to one team."""
-        return self._send("teamannounce", _choice(team, TEAMS, "team"), _text(message, "message"), check=check)
+        return self._send("teamannounce", _choice(team, ANNOUNCE_TEAMS, "team"), _text(message, "message"), check=check)
 
     def alert(self, message: str, style: str = "normal", *, check: bool = True) -> Any:
         """An alert to everyone, ``style`` ``"normal"``, ``"yellow"`` or ``"red"``."""
@@ -312,8 +345,9 @@ class CommandHelpers:
         return self._send("radio", _choice(team, EMERGENCY_TEAMS, "team"), _text(message, "message"), check=check)
 
     def start_callout(self, team: str, key: str, *, check: bool = True) -> Any:
-        """Start a Fire or Highways callout by its key (RoleplayKit; ``list_callouts`` shows keys)."""
-        return self._send("callout", _choice(team, ("Fire", "Highways"), "team"), _target(key, "key"), check=check)
+        """Start a callout for an emergency team by its key (RoleplayKit; ``list_callouts`` shows
+        keys, and they're case-sensitive)."""
+        return self._send("callout", _choice(team, EMERGENCY_TEAMS, "team"), _target(key, "key"), check=check)
 
     def ambulance_callout(self, player: Optional[Target] = None, *, check: bool = True) -> Any:
         """A patient callout for that paramedic, or the first one free (RoleplayKit)."""
@@ -326,6 +360,107 @@ class CommandHelpers:
     def stop_fires(self, *, check: bool = True) -> Any:
         """Put out every fire and end every fire callout (RoleplayKit)."""
         return self._send("stopfires", check=check)
+
+    # MapKit -------------------------------------------------------------------
+    #
+    # A ``slot`` is one of the server's saves: its number in the list (``3``), its ``Id`` or its
+    # name, all in ``get_map()["Slots"]``.
+
+    def load_map(self, slot: Target, *, check: bool = True) -> Any:
+        """Put a save on the map, in place of what's there (MapKit). ``slot`` is the save's number,
+        ``Id`` or name."""
+        return self._send("map", "load", _slot(slot), check=check)
+
+    def save_map(self, slot: Optional[Target] = None, *, check: bool = True) -> Any:
+        """Save the map into the save that's on it, or over another one (MapKit)."""
+        return self._send("map", "save", _slot(slot) if slot is not None else "", check=check)
+
+    def save_map_as(self, name: str, *, check: bool = True) -> Any:
+        """Save the map as a new save (MapKit, up to 50). Needs someone in the server, and names
+        can only be sent once a minute."""
+        return self._send("map", "saveas", _text(name, "name"), check=check)
+
+    def rename_map(self, slot: Target, name: str, *, check: bool = True) -> Any:
+        """Rename a save (MapKit). Needs someone in the server, and names can only be sent once a
+        minute."""
+        return self._send("map", "rename", _slot(slot), _text(name, "name"), check=check)
+
+    def delete_map(self, slot: Target, *, check: bool = True) -> Any:
+        """Delete a save for good (MapKit)."""
+        return self._send("map", "delete", _slot(slot), check=check)
+
+    def set_startup_map(self, slot: Optional[Target], *, check: bool = True) -> Any:
+        """Choose the save that loads when the server starts, or ``None`` for none (MapKit)."""
+        return self._send("map", "startup", _slot(slot) if slot is not None else "off", check=check)
+
+    def discard_map_changes(self, *, check: bool = True) -> Any:
+        """Take the map back to how its save was last saved (MapKit)."""
+        return self._send("map", "discard", check=check)
+
+    def clear_map(self, *, check: bool = True) -> Any:
+        """Take everything off the map (MapKit). The saves are kept."""
+        return self._send("map", "clear", check=check)
+
+    def share_map(self, slot: Target, *, check: bool = True) -> Any:
+        """Make a code for a copy of a save, which another server can import (MapKit). The code is
+        in ``Message``. It also carries any of your custom signs and vehicles in the save."""
+        return self._send("map", "share", _slot(slot), check=check)
+
+    def get_map_share_code(self, slot: Target, *, check: bool = True) -> Any:
+        """A save's current share code, in ``Message``, without making a new one (MapKit)."""
+        return self._send("map", "sharecode", _slot(slot), check=check)
+
+    def import_map(self, code: str, name: Optional[str] = None, *, custom: bool = False,
+                   check: bool = True) -> Any:
+        """Make a new save from a share code (MapKit), under ``name`` if you give one.
+        ``custom=True`` also adds the custom signs and vehicles that come with it to your own."""
+        return self._send("map", "import", _target(code, "code"), "--custom" if custom else "",
+                          _text(name, "name") if name else "", check=check)
+
+    def place_map_items(self, items: Iterable[Mapping[str, Any]], *, check: bool = True) -> Any:
+        """Put up to 500 items on the map at once (MapKit)::
+
+            api.place_map_items([{"Id": "sign:RoadClosed", "X": -616.3, "Y": 4, "Z": 1712.9, "Yaw": 90}])
+
+        Each needs an ``Id`` (from the Catalogue's ``MapKit`` list), ``X``, ``Y`` and ``Z``, and can
+        have ``Yaw``, ``Tilt``, ``Roll``, ``Scale``, ``Value`` and ``Props``. The new items' ``Uid``s
+        are in ``Message``."""
+        return self._send("map", "place", _map_items(items, "Id", "X", "Y", "Z"), check=check)
+
+    def move_map_items(self, items: Iterable[Mapping[str, Any]], *, check: bool = True) -> Any:
+        """Move up to 500 items that are already on the map (MapKit). Like
+        :meth:`place_map_items`, but with each item's ``Uid`` in place of ``Id``."""
+        return self._send("map", "move", _map_items(items, "Uid", "X", "Y", "Z"), check=check)
+
+    def remove_map_items(self, uids: Union[str, Sequence[str]], *, check: bool = True) -> Any:
+        """Take one item or up to 500 off the map, by ``Uid`` (MapKit)."""
+        chosen: List[str] = [uids] if isinstance(uids, str) else list(uids)
+        if not 1 <= len(chosen) <= MAX_MAP_ITEMS:
+            raise ValueError(f"uids must have from 1 to {MAX_MAP_ITEMS} items in it, got {len(chosen)}")
+        return self._send("map", "remove", *(_target(uid, "uid") for uid in chosen), check=check)
+
+    def set_map_item(self, uid: str, value: Union[str, int], *, check: bool = True) -> Any:
+        """Change an item's setting (MapKit), such as a speed camera's limit in mph."""
+        return self._send("map", "set", _target(uid, "uid"), _text(value, "value"), check=check)
+
+    def resize_map_item(self, uid: str, x: float, y: Optional[float] = None, z: Optional[float] = None,
+                        *, check: bool = True) -> Any:
+        """Resize an item (MapKit), in times its normal size: one number for all of it, or ``x``,
+        ``y`` and ``z``. ``1`` puts it back. Only Blocks, Custom and Plants items can be resized."""
+        if (y is None) != (z is None):
+            raise ValueError("Give one size for the whole item, or all of x, y and z")
+        sizes = [_number(size, "size") for size in (x, y, z) if size is not None]
+        if not all(float(size) >= 0.1 for size in sizes):
+            raise ValueError(f"Sizes must be 0.1 or more, got {', '.join(sizes)}")
+        return self._send("map", "size", _target(uid, "uid"), *sizes, check=check)
+
+    def style_map_item(self, uid: str, style: Mapping[str, Any], *, check: bool = True) -> Any:
+        """Set an item's whole style (MapKit), e.g. ``{"C": "C4281C", "M": "Neon", "T": 0.3}``: ``C``
+        colour, ``M`` material, ``T`` transparency, ``N`` whether it collides, ``I`` a picture.
+        Anything left out goes back to the item's own; ``{}`` takes the style off."""
+        if not isinstance(style, Mapping):
+            raise ValueError(f"style must be a dict, got {style!r}")
+        return self._send("map", "style", _target(uid, "uid"), _json(dict(style), "style"), check=check)
 
     # Server -------------------------------------------------------------------
 

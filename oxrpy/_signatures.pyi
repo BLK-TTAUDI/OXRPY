@@ -70,6 +70,8 @@ class SyncSignatures:
         ``"1d12h"``, a ``timedelta`` or seconds; leave it out for a permanent ban.
         Reasons can be up to 200 characters.
         """
+    def clear_map(self, *, check: bool = True) -> t.CommandResult:
+        """Take everything off the map (MapKit). The saves are kept."""
     def clear_placeables(self, player: Target = 'all', *, check: bool = True) -> t.CommandResult:
         """Pick up one person's cones, signs and other placed items, or everyone's."""
     def close_incident(self, incident_id: str, *, check: bool = True) -> t.CommandResult:
@@ -80,8 +82,12 @@ class SyncSignatures:
         """Open a control-room incident at ``x, z`` (studs) for an emergency team, priority 1-3.
         The new incident's ID is in the result's ``Message``.
         """
+    def delete_map(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """Delete a save for good (MapKit)."""
     def despawn_vehicle(self, player: Target, *, check: bool = True) -> t.CommandResult:
         """Put someone's vehicle away (the ``despawn`` command)."""
+    def discard_map_changes(self, *, check: bool = True) -> t.CommandResult:
+        """Take the map back to how its save was last saved (MapKit)."""
     def execute_command(self, command: str) -> t.CommandResult:
         """Old name for :meth:`run_command`."""
     def find_player(self, query: Union[str, int], *, max_age: float = 2.0) -> Optional[t.Player]:
@@ -141,6 +147,20 @@ class SyncSignatures:
         """Joins and leaves, newest first. Last 500 kept."""
     def get_killlogs(self, *, since: Optional[int] = None, limit: Optional[int] = None) -> List[t.KillLog]:
         """Kills (downs), newest first. Last 500 kept."""
+    def get_map(self, *, max_age: float = 0) -> Optional[t.MapKit]:
+        """MapKit: the save that's on the map now, how many items are on it, and the server's
+        saves (only the saves while offline; ``None`` without MapKit). The items themselves are
+        in :meth:`get_map_items`.
+
+        With ``max_age``, answers from ``api.latest`` without a request if it's that fresh.
+        """
+    def get_map_items(self, page: int = 1) -> t.MapItemsPage:
+        """One page (up to 200) of what's on the map now (MapKit): ``{ Page, Pages, Count, Items }``.
+        ``iter_map_items`` goes through them all. This is a command, so the server must be online
+        and it counts towards the command limits.
+        """
+    def get_map_share_code(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """A save's current share code, in ``Message``, without making a new one (MapKit)."""
     def get_modcalls(self, *, since: Optional[int] = None, limit: Optional[int] = None) -> List[t.ModCall]:
         """Help requests, responders and resolutions, newest first. Last 300 kept."""
     def get_players(self, *, max_age: float = 0) -> Optional[List[t.Player]]:
@@ -221,6 +241,10 @@ class SyncSignatures:
         """Add someone to one of your groups (AdvancedServer)."""
     def group_remove(self, user: Target, group: str, *, check: bool = True) -> t.CommandResult:
         """Take someone out of one of your groups (AdvancedServer)."""
+    def import_map(self, code: str, name: Optional[str] = None, *, custom: bool = False, check: bool = True) -> t.CommandResult:
+        """Make a new save from a share code (MapKit), under ``name`` if you give one.
+        ``custom=True`` also adds the custom signs and vehicles that come with it to your own.
+        """
     def is_online(self) -> bool:
         """Whether the server is running right now."""
     def jail(self, player: Target, seconds: Optional[int] = None, *, check: bool = True) -> t.CommandResult:
@@ -229,12 +253,33 @@ class SyncSignatures:
         """Move someone out of your server, showing the reason. Staff can't be kicked."""
     def list_callouts(self, *, check: bool = True) -> t.CommandResult:
         """The callouts you can start, with their keys, in the result's ``Message``."""
+    def load_map(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """Put a save on the map, in place of what's there (MapKit). ``slot`` is the save's number,
+        ``Id`` or name.
+        """
     def lock_time(self, locked: bool = True, *, check: bool = True) -> t.CommandResult:
         """Stop the clock (or start it again with ``locked=False``)."""
     def lock_weather(self, locked: bool = True, *, check: bool = True) -> t.CommandResult:
         """Stop the weather changing by itself (or let it again with ``locked=False``)."""
+    def move_map_items(self, items: Iterable[Mapping[str, Any]], *, check: bool = True) -> t.CommandResult:
+        """Move up to 500 items that are already on the map (MapKit). Like
+        :meth:`place_map_items`, but with each item's ``Uid`` in place of ``Id``.
+        """
     def new_join_code(self, *, check: bool = True) -> t.CommandResult:
         """Replace the join code with a new random one. The new code is in ``Message``."""
+    def peek_map(self, code: str) -> t.MapShare:
+        """What's in a map share code (``M-7K2QX9``), before you import it with :meth:`import_map`:
+        its ``Name``, ``Count`` of items, and the custom signs and vehicles that come with it.
+        """
+    def place_map_items(self, items: Iterable[Mapping[str, Any]], *, check: bool = True) -> t.CommandResult:
+        """Put up to 500 items on the map at once (MapKit)::
+
+            api.place_map_items([{"Id": "sign:RoadClosed", "X": -616.3, "Y": 4, "Z": 1712.9, "Yaw": 90}])
+
+        Each needs an ``Id`` (from the Catalogue's ``MapKit`` list), ``X``, ``Y`` and ``Z``, and can
+        have ``Yaw``, ``Tilt``, ``Roll``, ``Scale``, ``Value`` and ``Props``. The new items' ``Uid``s
+        are in ``Message``.
+        """
     def plan_group_sync(self, group: str, members: Iterable[Any], *, remove_others: bool = True) -> List[str]:
         """The ``group add``/``group remove`` commands needed to make ``group`` contain exactly
         ``members`` (user IDs). Reads the groups; sends nothing.
@@ -260,12 +305,22 @@ class SyncSignatures:
         """Fill someone's tank or battery."""
     def release(self, player: Target, *, check: bool = True) -> t.CommandResult:
         """Release someone from jail."""
+    def remove_map_items(self, uids: Union[str, Sequence[str]], *, check: bool = True) -> t.CommandResult:
+        """Take one item or up to 500 off the map, by ``Uid`` (MapKit)."""
     def remove_message(self, *, check: bool = True) -> t.CommandResult:
         """Remove the pinned message."""
     def remove_vehicle(self, plate_or_player: Target, *, check: bool = True) -> t.CommandResult:
         """Remove a vehicle by registration (``"RJ75 FLK"``) or by its owner."""
+    def rename_map(self, slot: Target, name: str, *, check: bool = True) -> t.CommandResult:
+        """Rename a save (MapKit). Needs someone in the server, and names can only be sent once a
+        minute.
+        """
     def repair(self, player: Target, *, check: bool = True) -> t.CommandResult:
         """Fully repair someone's vehicle, tyres included."""
+    def resize_map_item(self, uid: str, x: float, y: Optional[float] = None, z: Optional[float] = None, *, check: bool = True) -> t.CommandResult:
+        """Resize an item (MapKit), in times its normal size: one number for all of it, or ``x``,
+        ``y`` and ``z``. ``1`` puts it back. Only Blocks, Custom and Plants items can be resized.
+        """
     def resolve_modcall(self, case_id: Target, *, check: bool = True) -> t.CommandResult:
         """Mark a mod call (help request) as handled. The ``CaseId`` is in ``ModCalls``."""
     def respawn(self, players: Target, *, check: bool = True) -> t.CommandResult:
@@ -285,20 +340,34 @@ class SyncSignatures:
         """
     def run_commands(self, commands: Sequence[str], *, check: bool = False) -> List[t.CommandResult]:
         """Run up to 10 commands in order, in one request. Returns one result per command."""
+    def save_map(self, slot: Optional[Target] = None, *, check: bool = True) -> t.CommandResult:
+        """Save the map into the save that's on it, or over another one (MapKit)."""
+    def save_map_as(self, name: str, *, check: bool = True) -> t.CommandResult:
+        """Save the map as a new save (MapKit, up to 50). Needs someone in the server, and names
+        can only be sent once a minute.
+        """
     def set_invincible(self, players: Target, invincible: bool = True, *, check: bool = True) -> t.CommandResult:
         """Make them unable to be hurt by weapons (or able to again), until they leave."""
+    def set_map_item(self, uid: str, value: Union[str, int], *, check: bool = True) -> t.CommandResult:
+        """Change an item's setting (MapKit), such as a speed camera's limit in mph."""
     def set_message(self, message: str, *, check: bool = True) -> t.CommandResult:
         """Pin a message on everyone's screen until it's removed."""
     def set_setting(self, name: str, value: Any, *, check: bool = True) -> t.CommandResult:
         """Change a Server Management setting. ``value`` is sent as JSON, so pass Python values:
         ``api.set_setting("TeamLimits", {"Police": 8})``. Lists and objects replace the whole value.
         """
+    def set_startup_map(self, slot: Optional[Target], *, check: bool = True) -> t.CommandResult:
+        """Choose the save that loads when the server starts, or ``None`` for none (MapKit)."""
     def set_team(self, player: Target, team: str, *, check: bool = True) -> t.CommandResult:
         """Put someone on a team, ignoring team limits and locks."""
     def set_time(self, hour: float, *, check: bool = True) -> t.CommandResult:
         """Set the clock to an hour from 0 to 24 (``13.5`` is 13:30)."""
     def set_weather(self, weather: str, *, check: bool = True) -> t.CommandResult:
         """Clear, Rain, Snow or Thunderstorm."""
+    def share_map(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """Make a code for a copy of a save, which another server can import (MapKit). The code is
+        in ``Message``. It also carries any of your custom signs and vehicles in the save.
+        """
     def shutdown(self, *, check: bool = True) -> t.CommandResult:
         """Shut the server down, sending everyone to a public server."""
     def spawn_vehicle(self, player: Target, custom_vehicle_id: str, *, check: bool = True) -> t.CommandResult:
@@ -308,9 +377,16 @@ class SyncSignatures:
     def staff_online(self, *, max_age: float = 2.0) -> List[t.Player]:
         """Players in the server with a staff rank (the owner included)."""
     def start_callout(self, team: str, key: str, *, check: bool = True) -> t.CommandResult:
-        """Start a Fire or Highways callout by its key (RoleplayKit; ``list_callouts`` shows keys)."""
+        """Start a callout for an emergency team by its key (RoleplayKit; ``list_callouts`` shows
+        keys, and they're case-sensitive).
+        """
     def stop_fires(self, *, check: bool = True) -> t.CommandResult:
         """Put out every fire and end every fire callout (RoleplayKit)."""
+    def style_map_item(self, uid: str, style: Mapping[str, Any], *, check: bool = True) -> t.CommandResult:
+        """Set an item's whole style (MapKit), e.g. ``{"C": "C4281C", "M": "Neon", "T": 0.3}``: ``C``
+        colour, ``M`` material, ``T`` transparency, ``N`` whether it collides, ``I`` a picture.
+        Anything left out goes back to the item's own; ``{}`` takes the style off.
+        """
     def team_announce(self, team: str, message: str, *, check: bool = True) -> t.CommandResult:
         """An announcement to one team."""
     def teleport(self, players: Target, to_player: Target, *, check: bool = True) -> t.CommandResult:
@@ -383,6 +459,8 @@ class AsyncSignatures:
         ``"1d12h"``, a ``timedelta`` or seconds; leave it out for a permanent ban.
         Reasons can be up to 200 characters.
         """
+    async def clear_map(self, *, check: bool = True) -> t.CommandResult:
+        """Take everything off the map (MapKit). The saves are kept."""
     async def clear_placeables(self, player: Target = 'all', *, check: bool = True) -> t.CommandResult:
         """Pick up one person's cones, signs and other placed items, or everyone's."""
     async def close_incident(self, incident_id: str, *, check: bool = True) -> t.CommandResult:
@@ -393,8 +471,12 @@ class AsyncSignatures:
         """Open a control-room incident at ``x, z`` (studs) for an emergency team, priority 1-3.
         The new incident's ID is in the result's ``Message``.
         """
+    async def delete_map(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """Delete a save for good (MapKit)."""
     async def despawn_vehicle(self, player: Target, *, check: bool = True) -> t.CommandResult:
         """Put someone's vehicle away (the ``despawn`` command)."""
+    async def discard_map_changes(self, *, check: bool = True) -> t.CommandResult:
+        """Take the map back to how its save was last saved (MapKit)."""
     async def execute_command(self, command: str) -> t.CommandResult:
         """Old name for :meth:`run_command`."""
     async def find_player(self, query: Union[str, int], *, max_age: float = 2.0) -> Optional[t.Player]:
@@ -454,6 +536,20 @@ class AsyncSignatures:
         """Joins and leaves, newest first. Last 500 kept."""
     async def get_killlogs(self, *, since: Optional[int] = None, limit: Optional[int] = None) -> List[t.KillLog]:
         """Kills (downs), newest first. Last 500 kept."""
+    async def get_map(self, *, max_age: float = 0) -> Optional[t.MapKit]:
+        """MapKit: the save that's on the map now, how many items are on it, and the server's
+        saves (only the saves while offline; ``None`` without MapKit). The items themselves are
+        in :meth:`get_map_items`.
+
+        With ``max_age``, answers from ``api.latest`` without a request if it's that fresh.
+        """
+    async def get_map_items(self, page: int = 1) -> t.MapItemsPage:
+        """One page (up to 200) of what's on the map now (MapKit): ``{ Page, Pages, Count, Items }``.
+        ``iter_map_items`` goes through them all. This is a command, so the server must be online
+        and it counts towards the command limits.
+        """
+    async def get_map_share_code(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """A save's current share code, in ``Message``, without making a new one (MapKit)."""
     async def get_modcalls(self, *, since: Optional[int] = None, limit: Optional[int] = None) -> List[t.ModCall]:
         """Help requests, responders and resolutions, newest first. Last 300 kept."""
     async def get_players(self, *, max_age: float = 0) -> Optional[List[t.Player]]:
@@ -534,6 +630,10 @@ class AsyncSignatures:
         """Add someone to one of your groups (AdvancedServer)."""
     async def group_remove(self, user: Target, group: str, *, check: bool = True) -> t.CommandResult:
         """Take someone out of one of your groups (AdvancedServer)."""
+    async def import_map(self, code: str, name: Optional[str] = None, *, custom: bool = False, check: bool = True) -> t.CommandResult:
+        """Make a new save from a share code (MapKit), under ``name`` if you give one.
+        ``custom=True`` also adds the custom signs and vehicles that come with it to your own.
+        """
     async def is_online(self) -> bool:
         """Whether the server is running right now."""
     async def jail(self, player: Target, seconds: Optional[int] = None, *, check: bool = True) -> t.CommandResult:
@@ -542,12 +642,33 @@ class AsyncSignatures:
         """Move someone out of your server, showing the reason. Staff can't be kicked."""
     async def list_callouts(self, *, check: bool = True) -> t.CommandResult:
         """The callouts you can start, with their keys, in the result's ``Message``."""
+    async def load_map(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """Put a save on the map, in place of what's there (MapKit). ``slot`` is the save's number,
+        ``Id`` or name.
+        """
     async def lock_time(self, locked: bool = True, *, check: bool = True) -> t.CommandResult:
         """Stop the clock (or start it again with ``locked=False``)."""
     async def lock_weather(self, locked: bool = True, *, check: bool = True) -> t.CommandResult:
         """Stop the weather changing by itself (or let it again with ``locked=False``)."""
+    async def move_map_items(self, items: Iterable[Mapping[str, Any]], *, check: bool = True) -> t.CommandResult:
+        """Move up to 500 items that are already on the map (MapKit). Like
+        :meth:`place_map_items`, but with each item's ``Uid`` in place of ``Id``.
+        """
     async def new_join_code(self, *, check: bool = True) -> t.CommandResult:
         """Replace the join code with a new random one. The new code is in ``Message``."""
+    async def peek_map(self, code: str) -> t.MapShare:
+        """What's in a map share code (``M-7K2QX9``), before you import it with :meth:`import_map`:
+        its ``Name``, ``Count`` of items, and the custom signs and vehicles that come with it.
+        """
+    async def place_map_items(self, items: Iterable[Mapping[str, Any]], *, check: bool = True) -> t.CommandResult:
+        """Put up to 500 items on the map at once (MapKit)::
+
+            api.place_map_items([{"Id": "sign:RoadClosed", "X": -616.3, "Y": 4, "Z": 1712.9, "Yaw": 90}])
+
+        Each needs an ``Id`` (from the Catalogue's ``MapKit`` list), ``X``, ``Y`` and ``Z``, and can
+        have ``Yaw``, ``Tilt``, ``Roll``, ``Scale``, ``Value`` and ``Props``. The new items' ``Uid``s
+        are in ``Message``.
+        """
     async def plan_group_sync(self, group: str, members: Iterable[Any], *, remove_others: bool = True) -> List[str]:
         """The ``group add``/``group remove`` commands needed to make ``group`` contain exactly
         ``members`` (user IDs). Reads the groups; sends nothing.
@@ -573,12 +694,22 @@ class AsyncSignatures:
         """Fill someone's tank or battery."""
     async def release(self, player: Target, *, check: bool = True) -> t.CommandResult:
         """Release someone from jail."""
+    async def remove_map_items(self, uids: Union[str, Sequence[str]], *, check: bool = True) -> t.CommandResult:
+        """Take one item or up to 500 off the map, by ``Uid`` (MapKit)."""
     async def remove_message(self, *, check: bool = True) -> t.CommandResult:
         """Remove the pinned message."""
     async def remove_vehicle(self, plate_or_player: Target, *, check: bool = True) -> t.CommandResult:
         """Remove a vehicle by registration (``"RJ75 FLK"``) or by its owner."""
+    async def rename_map(self, slot: Target, name: str, *, check: bool = True) -> t.CommandResult:
+        """Rename a save (MapKit). Needs someone in the server, and names can only be sent once a
+        minute.
+        """
     async def repair(self, player: Target, *, check: bool = True) -> t.CommandResult:
         """Fully repair someone's vehicle, tyres included."""
+    async def resize_map_item(self, uid: str, x: float, y: Optional[float] = None, z: Optional[float] = None, *, check: bool = True) -> t.CommandResult:
+        """Resize an item (MapKit), in times its normal size: one number for all of it, or ``x``,
+        ``y`` and ``z``. ``1`` puts it back. Only Blocks, Custom and Plants items can be resized.
+        """
     async def resolve_modcall(self, case_id: Target, *, check: bool = True) -> t.CommandResult:
         """Mark a mod call (help request) as handled. The ``CaseId`` is in ``ModCalls``."""
     async def respawn(self, players: Target, *, check: bool = True) -> t.CommandResult:
@@ -598,20 +729,34 @@ class AsyncSignatures:
         """
     async def run_commands(self, commands: Sequence[str], *, check: bool = False) -> List[t.CommandResult]:
         """Run up to 10 commands in order, in one request. Returns one result per command."""
+    async def save_map(self, slot: Optional[Target] = None, *, check: bool = True) -> t.CommandResult:
+        """Save the map into the save that's on it, or over another one (MapKit)."""
+    async def save_map_as(self, name: str, *, check: bool = True) -> t.CommandResult:
+        """Save the map as a new save (MapKit, up to 50). Needs someone in the server, and names
+        can only be sent once a minute.
+        """
     async def set_invincible(self, players: Target, invincible: bool = True, *, check: bool = True) -> t.CommandResult:
         """Make them unable to be hurt by weapons (or able to again), until they leave."""
+    async def set_map_item(self, uid: str, value: Union[str, int], *, check: bool = True) -> t.CommandResult:
+        """Change an item's setting (MapKit), such as a speed camera's limit in mph."""
     async def set_message(self, message: str, *, check: bool = True) -> t.CommandResult:
         """Pin a message on everyone's screen until it's removed."""
     async def set_setting(self, name: str, value: Any, *, check: bool = True) -> t.CommandResult:
         """Change a Server Management setting. ``value`` is sent as JSON, so pass Python values:
         ``api.set_setting("TeamLimits", {"Police": 8})``. Lists and objects replace the whole value.
         """
+    async def set_startup_map(self, slot: Optional[Target], *, check: bool = True) -> t.CommandResult:
+        """Choose the save that loads when the server starts, or ``None`` for none (MapKit)."""
     async def set_team(self, player: Target, team: str, *, check: bool = True) -> t.CommandResult:
         """Put someone on a team, ignoring team limits and locks."""
     async def set_time(self, hour: float, *, check: bool = True) -> t.CommandResult:
         """Set the clock to an hour from 0 to 24 (``13.5`` is 13:30)."""
     async def set_weather(self, weather: str, *, check: bool = True) -> t.CommandResult:
         """Clear, Rain, Snow or Thunderstorm."""
+    async def share_map(self, slot: Target, *, check: bool = True) -> t.CommandResult:
+        """Make a code for a copy of a save, which another server can import (MapKit). The code is
+        in ``Message``. It also carries any of your custom signs and vehicles in the save.
+        """
     async def shutdown(self, *, check: bool = True) -> t.CommandResult:
         """Shut the server down, sending everyone to a public server."""
     async def spawn_vehicle(self, player: Target, custom_vehicle_id: str, *, check: bool = True) -> t.CommandResult:
@@ -621,9 +766,16 @@ class AsyncSignatures:
     async def staff_online(self, *, max_age: float = 2.0) -> List[t.Player]:
         """Players in the server with a staff rank (the owner included)."""
     async def start_callout(self, team: str, key: str, *, check: bool = True) -> t.CommandResult:
-        """Start a Fire or Highways callout by its key (RoleplayKit; ``list_callouts`` shows keys)."""
+        """Start a callout for an emergency team by its key (RoleplayKit; ``list_callouts`` shows
+        keys, and they're case-sensitive).
+        """
     async def stop_fires(self, *, check: bool = True) -> t.CommandResult:
         """Put out every fire and end every fire callout (RoleplayKit)."""
+    async def style_map_item(self, uid: str, style: Mapping[str, Any], *, check: bool = True) -> t.CommandResult:
+        """Set an item's whole style (MapKit), e.g. ``{"C": "C4281C", "M": "Neon", "T": 0.3}``: ``C``
+        colour, ``M`` material, ``T`` transparency, ``N`` whether it collides, ``I`` a picture.
+        Anything left out goes back to the item's own; ``{}`` takes the style off.
+        """
     async def team_announce(self, team: str, message: str, *, check: bool = True) -> t.CommandResult:
         """An announcement to one team."""
     async def teleport(self, players: Target, to_player: Target, *, check: bool = True) -> t.CommandResult:

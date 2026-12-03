@@ -319,3 +319,73 @@ def test_async_run_forever_with_async_handlers(monkeypatch):
 
 async def _instant(*_):
     return None
+
+
+# ---------------------------------------------------------------- MapKit
+
+def map_answer(page, pages, *uids):
+    items = [{"Uid": uid, "Id": "cone", "X": 1, "Y": 2, "Z": 3} for uid in uids]
+    message = json.dumps({"Page": page, "Pages": pages, "Count": 3, "Items": items})
+    return make_response(body={"Status": "Succeeded", "Code": "OK", "Message": message})
+
+
+def test_map_section():
+    map_kit = {"Active": None, "Slots": [{"Id": "a1", "Name": "Roadworks", "Count": 4, "Updated": 1}]}
+    api, session = client(make_response(body=dict(TOP, Map=map_kit)))
+    assert api.get_map() == map_kit
+    assert session.calls[0]["params"] == {"Map": "true"}
+    assert api.get_map(max_age=60) == map_kit and len(session.calls) == 1
+    assert "Bollards" in oxrpy.SECTIONS and "Callouts" in oxrpy.SECTIONS and "Dispatch" in oxrpy.SECTIONS
+
+
+def test_map_items():
+    api, session = client(map_answer(1, 2, "i1", "i2"), map_answer(2, 2, "i3"))
+    assert [item["Uid"] for item in api.iter_map_items()] == ["i1", "i2", "i3"]
+    assert [c["json"]["command"] for c in session.calls] == ["map items 1", "map items 2"]
+    with pytest.raises(ValueError):
+        api.get_map_items(0)
+
+
+def test_map_items_on_an_empty_map():
+    api, session = client(map_answer(1, 0))
+    assert list(api.iter_map_items()) == [] and len(session.calls) == 1
+
+
+def test_async_map_items():
+    async def main():
+        answers = [json.loads(map_answer(1, 2, "i1").content), json.loads(map_answer(2, 2, "i2").content)]
+        api = oxrpy.AsyncOxfordAPI("sk_test", rate_limit="none", client=httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json=answers.pop(0)))))
+        assert [item["Uid"] async for item in api.iter_map_items()] == ["i1", "i2"]
+
+    asyncio.run(main())
+
+
+def test_peek_map_and_bad_answers():
+    api, session = client(
+        make_response(body={"Status": "Succeeded", "Code": "OK", "Message": '{"Name": "Race day", "Count": 9}'}),
+        make_response(body={"Status": "Failed", "Code": "PACKAGE_REQUIRED", "Message": "MapKit only"}),
+        make_response(body={"Status": "Pending", "CommandId": "c"}),
+        make_response(body={"Status": "Succeeded", "Code": "OK", "Message": "Done"}),
+    )
+    assert api.peek_map("M-7K2QX9") == {"Name": "Race day", "Count": 9}
+    assert session.calls[0]["json"] == {"command": "map peek M-7K2QX9"}
+    with pytest.raises(oxrpy.CommandFailedError):
+        api.peek_map("M-7K2QX9")
+    with pytest.raises(oxrpy.OxfordAPIError, match="too long"):
+        api.peek_map("M-7K2QX9")
+    with pytest.raises(oxrpy.OxfordAPIError, match="JSON"):
+        api.peek_map("M-7K2QX9")
+
+
+def test_map_command_options():
+    ok = {"Status": "Succeeded", "Code": "OK", "Message": "Done"}
+    api, session = client(*(make_response(body=ok) for _ in range(2)))
+    api.import_map("M-7K2QX9", "Race day", custom=True)
+    api.place_map_items({"Id": "cone", "X": 1, "Y": 2, "Z": 3})  # one item is fine too
+    assert [c["json"]["command"] for c in session.calls] == [
+        "map import M-7K2QX9 --custom Race day", 'map place [{"Id":"cone","X":1,"Y":2,"Z":3}]']
+    with pytest.raises(ValueError):
+        api.place_map_items([{"Id": "cone", "X": float("nan"), "Y": 2, "Z": 3}])
+    with pytest.raises(ValueError):
+        api.remove_map_items([f"i{n}" for n in range(501)])

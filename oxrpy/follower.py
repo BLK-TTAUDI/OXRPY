@@ -56,11 +56,13 @@ class _FollowerBase:
         save_to: Any = None,
         adaptive: bool = False,
         max_idle: float = 5.0,
+        max_offline: float = 120.0,
     ) -> None:
         self.api = api
         #: Poll less often while nothing's happening (see :meth:`next_delay`).
         self.adaptive = adaptive
         self.max_idle = max(1.0, float(max_idle))
+        self.max_offline = float(max_offline)
         self.quiet_polls = 0
         self.logs = [_section_name(log) for log in logs]
         unknown = [log for log in self.logs if log not in LOG_SECTIONS]
@@ -73,6 +75,8 @@ class _FollowerBase:
         self.last: Optional[ServerData] = None
         self.failures = 0
         self.store = as_store(save_to)
+        # The position last saved, so it's only written again once it has moved.
+        self._saved: Optional[Tuple[int, Dict[str, int]]] = None
         #: The longest wait after an API problem (see :func:`is_api_problem`). The pool lowers it,
         #: because it watches for outages itself and holds every server back together.
         self.max_api_error_delay = MAX_ERROR_DELAY
@@ -89,16 +93,24 @@ class _FollowerBase:
                 self.cursor = saved["Cursor"]
                 self.handled = saved["Handled"]
                 self.resumed = True
+                self._saved = (self.cursor, dict(self.handled))
                 logger.info("Resuming from saved position (cursor %s)", self.cursor)
+
+    def _moved(self) -> bool:
+        """Whether there's a position to save that hasn't been saved already."""
+        return self.store is not None and self.cursor is not None and self._saved != (self.cursor, self.handled)
 
     def save(self) -> None:
         """Save the current position to ``save_to`` (done for you after each poll when you loop
-        over the follower or use ``run_forever``). Call it yourself if you use :meth:`poll`."""
-        if self.store is not None and self.cursor is not None:
-            try:
-                self.store.save(make_state(self.cursor, self.handled))
-            except Exception:  # noqa: BLE001 - a failed save shouldn't stop the bot
-                logger.exception("Couldn't save the position to %r", self.store)
+        over the follower or use ``run_forever``). Call it yourself if you use :meth:`poll`.
+        Nothing is written if the position hasn't moved since the last save."""
+        if self.store is None or self.cursor is None or not self._moved():
+            return
+        try:
+            self.store.save(make_state(self.cursor, self.handled))
+            self._saved = (self.cursor, dict(self.handled))
+        except Exception:  # noqa: BLE001 - a failed save shouldn't stop the bot
+            logger.exception("Couldn't save the position to %r", self.store)
 
     def skip_backlog(self) -> None:
         """Make the first poll fetch only the newest entry of each log: enough to know where
@@ -150,11 +162,18 @@ class _FollowerBase:
         new log entries stretches the wait (1.5x, up to ``max_idle`` seconds), and an empty
         server goes straight to ``max_idle``. The first new entry brings it back to every
         heartbeat. Live sections (``api.latest``) can then be up to ``max_idle`` seconds old.
+
+        A server that stays offline is checked less often too: every ``offline_delay`` at first,
+        then at a tenth of the time it's been offline, up to ``max_offline`` seconds.
         """
         data = data if data is not None else self.last
         next_beat = data.get("NextHeartbeat") if data else None
         if not next_beat:
-            return offline_delay
+            if not self.adaptive or not data or data.get("Online"):
+                return offline_delay
+            last_beat = data.get("LastHeartbeat")  # None: it has never been online
+            stretched = (time.time() - last_beat) / 10 if last_beat else self.max_offline
+            return max(offline_delay, min(self.max_offline, stretched))
         delay = max(1.0, next_beat - time.time() + 0.5)
         if self.adaptive:
             server = data.get("Server") if data else None

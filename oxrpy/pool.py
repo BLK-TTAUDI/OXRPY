@@ -49,6 +49,11 @@ T = TypeVar("T")
 #: Every request from one IP address, whatever the key: 30 a second.
 IP_REQUESTS_PER_SECOND = 30
 
+#: Connections the pool opens at once, at most, and how many it keeps open between requests.
+#: httpx's own defaults (100 and 20) are too few for thousands of servers.
+MAX_CONNECTIONS = 1000
+KEEP_CONNECTIONS = 100
+
 
 def _file_name(name: str) -> str:
     """A safe file name for a server's saved position. Names that had to be changed get a short
@@ -196,9 +201,10 @@ class PoolStats:
     waiting: int
     #: True while Oxford's API looks down and the pool is holding polls back until it answers.
     api_down: bool
-    #: The average of the servers' ``interval``: typical seconds between updates.
+    #: The average ``interval`` of the servers that aren't offline (offline ones are checked less
+    #: often on purpose): typical seconds between updates.
     average_interval: Optional[float]
-    #: The longest ``interval``: the most out of date any server gets.
+    #: The longest ``interval`` of those servers: the most out of date any of them gets.
     slowest_interval: Optional[float]
     #: Each server's :class:`ServerStats`, by name.
     per_server: Dict[str, ServerStats] = field(default_factory=dict)
@@ -236,7 +242,8 @@ class AsyncServerPool:
             "max_retries": max_retries, "base_url": base_url,
         }
         self._owns_client = client is None
-        self.client = client if client is not None else httpx.AsyncClient()
+        self.client = client if client is not None else httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=MAX_CONNECTIONS, max_keepalive_connections=KEEP_CONNECTIONS))
         pacing = rate_limit == "auto"
         self._shared_limiters: Optional[Dict[str, Any]] = None
         if pacing and app_key:
@@ -428,6 +435,7 @@ class AsyncServerPool:
         save_dir: Union[str, Path, None] = None,
         adaptive: bool = True,
         max_idle: float = 5.0,
+        max_offline: float = 120.0,
     ) -> None:
         """Follow every server and call the handlers until :meth:`stop` (or cancellation).
 
@@ -445,13 +453,18 @@ class AsyncServerPool:
                 follow more servers within its rate limit. Busy servers are still polled on every
                 heartbeat. Turn it off to poll every server every heartbeat.
             max_idle: The slowest a quiet server is polled, in seconds (default 5).
+            max_offline: The slowest a server that stays offline is checked, in seconds (default
+                120). It's every 30 seconds for the first 5 minutes, then less and less often. Raise
+                it if you follow thousands of servers; 30 keeps checking at the same rate. Nothing
+                is missed, but you hear that a server is back up to this much later.
         """
         if not self._handlers:
             raise ValueError("No handlers registered: use @pool.on('Kill') (or another event) first")
         self._stop.clear()
         self._run_options = {"sections": sections, "limit": limit, "skip_existing": skip_existing,
                              "save_dir": Path(save_dir) if save_dir is not None else None,
-                             "adaptive": adaptive, "max_idle": max_idle}
+                             "adaptive": adaptive, "max_idle": max_idle,
+                             "max_offline": max_offline}
         try:
             for name in list(self._servers):
                 self._start(name)
@@ -499,14 +512,17 @@ class AsyncServerPool:
 
         def polled(data: ServerData) -> None:
             now = time.time()
-            if stats.last_poll is not None:
+            online = bool(data.get("Online"))
+            if online and stats.online is False:
+                stats.interval = None  # back online: the slow checks while offline don't count
+            elif stats.last_poll is not None:
                 gap = now - stats.last_poll
                 stats.interval = gap if stats.interval is None else stats.interval * 0.7 + gap * 0.3
             stats.last_poll = now
             stats.polls += 1
             stats.errors = 0
             self._outage.succeeded()
-            stats.online = bool(data.get("Online"))
+            stats.online = online
             server = data.get("Server")
             stats.players = server.get("CurrentPlayers") if isinstance(server, dict) else None
 
@@ -535,6 +551,7 @@ class AsyncServerPool:
                 on_handled=handled,
                 adaptive=options.get("adaptive", True),
                 max_idle=options.get("max_idle", 5.0),
+                max_offline=options.get("max_offline", 120.0),
                 # The outage gate does the long waiting, so a server comes back soon after the API.
                 max_api_error_delay=5.0,
                 # A server waiting after an error goes again as soon as an outage is spotted
@@ -585,7 +602,8 @@ class AsyncServerPool:
             print(f"{stats.following} servers, updated about every {stats.average_interval:.1f}s")
         """
         recent = self._sent.total()
-        intervals = [s.interval for s in self._stats.values() if s.interval is not None and s.failed is None]
+        intervals = [s.interval for s in self._stats.values()
+                     if s.interval is not None and s.failed is None and s.online is not False]
         buckets = [b for b in ((self._shared_limiters or {}).get("data"), self._ip_bucket) if b is not None]
         following = sum(1 for name, task in self._tasks.items() if not task.done() and name not in self.failed)
         return PoolStats(

@@ -30,7 +30,7 @@ from .errors import OxfordAPIError, RateLimitError
 from .events import ServerWatcher, dispatch_plan, warn_if_slow
 from .follower import LogFollower
 from ._signatures import SyncSignatures
-from .types import AuditEntry, Ban, CommandResult, CommandStatus
+from .types import AuditEntry, Ban, CommandResult, CommandStatus, MapItem
 from .ratelimit import TokenBucket
 from .sync import CommandWindow, chunk
 
@@ -176,6 +176,18 @@ class OxfordAPI(SyncSignatures, BaseClient):
 
     # ------------------------------------------------------------------ loops
 
+    def iter_map_items(self) -> Iterator[MapItem]:
+        """Yield everything on the map now (MapKit), a command for every 200 items. If staff are
+        building while you read, an item can be missed or come twice: go by its ``Uid``."""
+        page = 1
+        while True:
+            answer = self.get_map_items(page)
+            for item in answer.get("Items") or []:
+                yield item
+            if page >= (answer.get("Pages") or 0):
+                return
+            page += 1
+
     def iter_bans(self, page_size: int = 1000) -> Iterator[Ban]:
         """Yield every ban, fetching pages as needed."""
         offset = 0
@@ -261,6 +273,7 @@ class OxfordAPI(SyncSignatures, BaseClient):
         save_to: Any = None,
         adaptive: bool = False,
         max_idle: float = 5.0,
+        max_offline: float = 120.0,
     ) -> None:
         """Poll the server and call the handlers registered with :meth:`on`, until :meth:`stop`.
 
@@ -277,6 +290,8 @@ class OxfordAPI(SyncSignatures, BaseClient):
             adaptive: Poll less often while nothing's happening, up to every ``max_idle``
                 seconds (see :meth:`LogFollower.next_delay`). Off by default.
             max_idle: The slowest polling gets with ``adaptive``, in seconds.
+            max_offline: The slowest a server that stays offline is checked with ``adaptive``, in
+                seconds.
             save_to: A file path (``"cursor.json"``), or an object with ``load()``/``save(state)``,
                 to remember the position. After a restart, the bot carries on exactly where it
                 left off, including anything that happened while it was down (up to what the
@@ -285,7 +300,8 @@ class OxfordAPI(SyncSignatures, BaseClient):
         if not self._handlers:
             raise ValueError("No handlers registered: use @api.on('Kill') (or another event) first")
         follower = LogFollower(self, self._handlers.logs_needed(), sections=sections, limit=limit,
-                               cursor=cursor, save_to=save_to, adaptive=adaptive, max_idle=max_idle)
+                               cursor=cursor, save_to=save_to, adaptive=adaptive, max_idle=max_idle,
+                               max_offline=max_offline)
         skip = skip_existing and follower.cursor is None
         if skip:
             follower.skip_backlog()

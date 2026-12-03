@@ -463,3 +463,140 @@ def test_sync_client_warns_about_slow_handlers_too(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="oxrpy"):
         api._safely(slow_handler, {})
     assert any("slow_handler" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------- thousands of servers
+
+def offline(seconds):
+    return dict(TOP, Online=False, NextHeartbeat=None, LastHeartbeat=time.time() - seconds if seconds else None)
+
+
+def test_servers_that_stay_offline_are_checked_less_often():
+    api, _ = client()
+    follower = oxrpy.LogFollower(api, adaptive=True)
+    assert follower.next_delay(offline(60)) == 30
+    assert follower.next_delay(offline(600)) == pytest.approx(60, abs=1)
+    assert follower.next_delay(offline(86400)) == 120
+    assert follower.next_delay(offline(None)) == 120  # never been online
+    assert oxrpy.LogFollower(api, adaptive=True, max_offline=600).next_delay(offline(86400)) == 600
+    assert oxrpy.LogFollower(api, adaptive=True, max_offline=30).next_delay(offline(86400)) == 30
+    assert oxrpy.LogFollower(api).next_delay(offline(86400)) == 30  # only with adaptive
+
+
+class CountingStore:
+    def __init__(self):
+        self.saves = []
+
+    def load(self):
+        return self.saves[-1] if self.saves else None
+
+    def save(self, state):
+        self.saves.append(state)
+
+
+def test_position_is_only_saved_when_it_has_moved():
+    quiet = dict(TOP, Cursor=5, Events=[])
+    busy = dict(TOP, Cursor=6, Events=[{"Seq": 6, "Type": "X"}])
+    api, _ = client(*(make_response(body=b) for b in (quiet, quiet, busy, busy)))
+    store = CountingStore()
+    follower = oxrpy.LogFollower(api, save_to=store)
+    for _ in range(4):
+        follower.poll()
+        follower.save()
+    assert [s["Cursor"] for s in store.saves] == [5, 6]
+
+    api, _ = client(make_response(body=busy))
+    resumed = oxrpy.LogFollower(api, save_to=store)
+    resumed.poll()
+    resumed.save()
+    assert len(store.saves) == 2  # what it resumed from is already saved
+
+
+def test_a_failed_save_is_tried_again():
+    class Broken(CountingStore):
+        def save(self, state):
+            super().save(state)
+            if len(self.saves) == 1:
+                raise OSError("disk full")
+
+    api, _ = client()
+    store = Broken()
+    follower = oxrpy.LogFollower(api, save_to=store)
+    follower.cursor = 5
+    follower.save()
+    follower.save()
+    follower.save()
+    assert len(store.saves) == 2
+
+
+def test_files_are_saved_off_the_event_loop(tmp_path, monkeypatch):
+    import threading
+    threads = []
+    real = oxrpy.state.FileState.save
+    monkeypatch.setattr(oxrpy.state.FileState, "save",
+                        lambda self, state: (threads.append(threading.current_thread()), real(self, state))[1])
+    monkeypatch.setattr(oxrpy.follower._FollowerBase, "next_delay", lambda self, data=None, **kw: 0)
+
+    async def main():
+        api = fake(lambda r: httpx.Response(200, json=dict(TOP, Cursor=5, Events=[])), rate_limit="none")
+        polls = 0
+        async for _ in api.follow("Events", save_to=tmp_path / "p.json"):
+            polls += 1
+            if polls == 4:
+                break
+
+    asyncio.run(main())
+    assert len(threads) == 1 and threads[0] is not threading.main_thread()
+
+
+def test_waiting_for_a_connection_doesnt_count_as_a_slow_answer():
+    async def main():
+        timeouts = []
+
+        def handler(request):
+            timeouts.append(request.extensions["timeout"])
+            return httpx.Response(200, json=TOP)
+
+        api = fake(handler, rate_limit="none")
+        await api.follow("Events").poll()
+        await api.get_server()
+        assert timeouts[0] == {"connect": 10, "read": 10, "write": 10, "pool": None}
+        assert timeouts[1]["pool"] == 10  # your own requests still give up
+
+    asyncio.run(main())
+
+
+def test_pool_allows_many_connections():
+    async def main():
+        async with AsyncServerPool() as pool:
+            assert pool.client._transport._pool._max_connections == 1000
+
+    asyncio.run(main())
+
+
+def test_offline_servers_dont_skew_the_average_interval(monkeypatch):
+    monkeypatch.setattr(oxrpy.follower._FollowerBase, "next_delay",
+                        lambda self, data=None, **kw: 0.01 if data["Online"] else 0.15)
+    state = {"online": False}
+
+    def handler(request):
+        online = request.headers["server-key"] == "ka" or state["online"]
+        return httpx.Response(200, json=dict(TOP, Online=online, Events=[]))
+
+    async def main():
+        pool = AsyncServerPool(rate_limit="none", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        pool.add("on", "ka")
+        pool.add("off", "kb")
+        pool.on("Events", lambda server, event: None)
+        task = asyncio.create_task(pool.run_forever())
+        await asyncio.sleep(0.5)
+        stats = pool.stats
+        assert stats.per_server["off"].interval > 0.12
+        assert stats.slowest_interval == stats.per_server["on"].interval
+        state["online"] = True
+        await asyncio.sleep(0.4)
+        assert pool.stats.per_server["off"].interval < 0.12  # starts afresh once it's back
+        pool.stop()
+        await task
+
+    asyncio.run(main())

@@ -21,8 +21,9 @@ from .errors import OxfordAPIError, RateLimitError
 from .events import Handlers, ServerWatcher, dispatch_plan, warn_if_slow
 from .follower import _FollowerBase
 from ._signatures import AsyncSignatures
-from .types import AuditEntry, Ban, CommandResult, CommandStatus
+from .types import AuditEntry, Ban, CommandResult, CommandStatus, MapItem
 from .ratelimit import AsyncTokenBucket
+from .state import FileState
 from .sync import CommandWindow, chunk
 
 try:
@@ -89,8 +90,13 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
         # it takes: with thousands of servers on one limit, a long queue is expected.
         background = BACKGROUND.get()
         priority, wait_limit = (1, None) if background else (0, 60.0)
-        if background and self._gate is not None:
-            await self._gate()
+        timeout: Any = spec.timeout or self.timeout
+        if background:
+            # Waiting for a free connection isn't a slow answer from Oxford, so it doesn't count
+            # towards the timeout. Otherwise a busy pool could take it for an outage.
+            timeout = httpx.Timeout(timeout, pool=None)
+            if self._gate is not None:
+                await self._gate()
         while True:
             if bucket is not None and not await bucket.acquire(timeout=wait_limit, priority=priority):
                 raise RateLimitError(f"Timed out waiting for a rate limit slot for {spec.path}")
@@ -104,7 +110,7 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
                     params=spec.params,
                     json=spec.json,
                     headers=headers,
-                    timeout=spec.timeout or self.timeout,
+                    timeout=timeout,
                     follow_redirects=False,
                 )
             except httpx.HTTPError as exc:
@@ -181,6 +187,18 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
 
     # ------------------------------------------------------------------ loops
 
+    async def iter_map_items(self) -> AsyncIterator[MapItem]:
+        """``async for item in api.iter_map_items():`` everything on the map now (MapKit), a command for
+        every 200 items. Same as :meth:`OxfordAPI.iter_map_items`."""
+        page = 1
+        while True:
+            answer = await self.get_map_items(page)
+            for item in answer.get("Items") or []:
+                yield item
+            if page >= (answer.get("Pages") or 0):
+                return
+            page += 1
+
     async def iter_bans(self, page_size: int = 1000) -> AsyncIterator[Ban]:
         """``async for ban in api.iter_bans():`` every ban, fetching pages as needed."""
         offset = 0
@@ -251,6 +269,7 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
         save_to: Any = None,
         adaptive: bool = False,
         max_idle: float = 5.0,
+        max_offline: float = 120.0,
     ) -> None:
         """Poll and call the handlers registered with :meth:`on` until :meth:`stop` (or the task
         is cancelled). Handlers can be plain functions or ``async def``. In discord.py, start it
@@ -272,6 +291,7 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
             save_to=save_to,
             adaptive=adaptive,
             max_idle=max_idle,
+            max_offline=max_offline,
         )
 
     async def _run(
@@ -289,6 +309,7 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
         on_poll: Optional[Callable[[ServerData], Any]] = None,
         adaptive: bool = False,
         max_idle: float = 5.0,
+        max_offline: float = 120.0,
         max_api_error_delay: Optional[float] = None,
         wake: Optional[Callable[[], Any]] = None,
         on_handled: Optional[Callable[[float], Any]] = None,
@@ -296,7 +317,8 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
         """The polling loop behind :meth:`run_forever` (and :class:`~oxrpy.AsyncServerPool`).
         ``invoke(fn, arg)`` calls one handler; ``on_poll(data)`` is told about each poll."""
         follower = AsyncLogFollower(self, handlers.logs_needed(), sections=sections, limit=limit,
-                                    cursor=cursor, save_to=save_to, adaptive=adaptive, max_idle=max_idle)
+                                    cursor=cursor, save_to=save_to, adaptive=adaptive, max_idle=max_idle,
+                                    max_offline=max_offline)
         skip = skip_existing and follower.cursor is None
         if skip:
             follower.skip_backlog()
@@ -407,7 +429,11 @@ class AsyncLogFollower(_FollowerBase):
                 break
             data, new = polled
             yield data, new
-            self.save()  # only once the caller has dealt with this poll
+            # Only once the caller has dealt with this poll.
+            if isinstance(self.store, FileState) and self._moved():
+                await asyncio.to_thread(self.save)  # so a slow disk doesn't hold up the bot
+            else:
+                self.save()
             await wait(self.next_delay(data))
 
     async def _poll_unless_stopped(

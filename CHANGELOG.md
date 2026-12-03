@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.8.0
+
+### MapKit
+
+Oxford's map update lets staff build onto the map (cones, barriers, signs, scene props...) and keep
+it in saves. All of it works from oxrpy now. See [MapKit](https://oxrpy.org/guide/map/#mapkit).
+
+- **`get_map()`:** what's on the map now, and the server's saves.
+- **Saves:** `load_map`, `save_map`, `save_map_as`, `rename_map`, `delete_map`, `set_startup_map`,
+  `discard_map_changes` and `clear_map`.
+- **Sharing:** `share_map`, `get_map_share_code`, `peek_map` and `import_map`.
+- **Items:** `get_map_items`, `iter_map_items`, `place_map_items`, `move_map_items`,
+  `remove_map_items`, `set_map_item`, `resize_map_item` and `style_map_item`.
+
+### Also new in Oxford's API
+
+- **The `Callouts`, `Dispatch`, `Map` and `Bollards` sections** are known by name and typed, and
+  players have `TeamRank`, `TeamXP` and `Uniform`.
+- **The Dispatch team:** `team_announce` can send to it.
+- **`start_callout`** takes Police and Ambulance callouts as well as Fire and Highways.
+
+### For apps that follow thousands of servers
+
+- **Servers that stay offline are checked less often** in a pool (or with `adaptive`): every 30
+  seconds for the first 5 minutes, then less and less, down to every 2 minutes. You may hear that a
+  server is back a little later; nothing is missed. `max_offline` changes the 2 minutes, and 30 goes
+  back to how it was.
+- **`pool.stats`' average and slowest intervals leave offline servers out**, since they're checked
+  less often on purpose.
+- **Positions are only saved when they've moved**, instead of after every poll. If you use your own
+  store, `SavedAt` is now when the position last moved.
+- **Saving to a file no longer holds up the bot** with the async client and the pool: it's done in a
+  thread.
+- **More connections:** `AsyncServerPool` opens up to 1,000 at once (it was 100), and polls waiting
+  for a free one no longer time out, which the pool could have taken for Oxford being down. If you
+  pass your own `client`, its limits are still yours to set.
+
 ## 2.7.0
 
 - **Slow handlers are reported:** a handler that takes more than 5 seconds now logs a warning
