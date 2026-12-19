@@ -452,6 +452,8 @@ class MapKit(TypedDict, total=False):
     MaxSlots: int
     Busy: Optional[Literal["Loading", "Saving"]]
     Startup: Optional[str]
+    #: The Ids of every save that loads when the server starts, in the order they load.
+    Startups: List[str]
     Slots: List[MapSave]
 
 

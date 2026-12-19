@@ -389,3 +389,42 @@ def test_map_command_options():
         api.place_map_items([{"Id": "cone", "X": float("nan"), "Y": 2, "Z": 3}])
     with pytest.raises(ValueError):
         api.remove_map_items([f"i{n}" for n in range(501)])
+
+
+def test_server_management_helpers():
+    assert sent(
+        lambda api: api.set_settings({f"S{n}": n for n in range(40)}),  # 40 is the most
+        lambda api: api.restrict_item("loadable", "fire", "Hose Reel", {}),
+        lambda api: api.order_groups(("CID", 7)),
+        lambda api: api.list_custom("cards"),
+        lambda api: api.edit_custom("cards", "Welcome!", {"Body": "Read the rules"}),
+        lambda api: api.merge_maps("a1b2", "#3"),
+    )[1:] == [
+        "restrict loadable Fire Hose Reel {}",
+        'groups order ["CID","7"]',
+        "cards",
+        'cards edit Welcome! {"Body":"Read the rules"}',
+        "map merge a1b2 #3",
+    ]
+
+
+@pytest.mark.parametrize("call", [
+    lambda api: api.delete_custom("vehicles", True),          # a bool isn't a position
+    lambda api: api.move_custom("vehicles", "Dog Van", 1.5),
+    lambda api: api.set_settings("Name"),
+    lambda api: api.set_settings([{"Setting": "S", "Value": n} for n in range(41)]),
+    lambda api: api.order_groups("CID"),
+    lambda api: api.merge_maps("Race day", 'The "big" one'),
+    lambda api: api.route_channel("Robbery Alarm", "Firearms"),
+    lambda api: api.set_default_channel("Dispatch", "Firearms"),
+])
+def test_server_management_helpers_check_arguments(call):
+    api, session = client()
+    with pytest.raises(ValueError):
+        call(api)
+    assert session.calls == []
+
+
+def test_map_startups_type():
+    from oxrpy.types import MapKit
+    assert "Startups" in MapKit.__annotations__

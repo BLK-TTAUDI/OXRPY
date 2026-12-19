@@ -24,6 +24,16 @@ TOOLS = ("megaphone", "firestarter", "lectern", "flag", "staffcuffs")
 #: The most items ``map place``, ``map move`` and ``map remove`` take at once.
 MAX_MAP_ITEMS = 500
 ALERT_STYLES = {"normal": "alert", "yellow": "yellowalert", "red": "redalert"}
+#: What ``restrict_item`` and ``unrestrict_item`` work on: the game's own items.
+RESTRICT_KINDS = ("vehicle", "weapon", "uniform", "sign", "loadable", "trailer")
+#: Your own lists that ``list_custom``, ``add_custom`` and the rest change an item at a time.
+CUSTOM_LISTS = ("vehicles", "signs", "cards", "uniforms", "channels", "tags", "thumbnails")
+#: The lists whose items are plain text or a number rather than a dict: they can't be edited.
+PLAIN_LISTS = ("tags", "thumbnails")
+#: Custom items that can be shared with another server.
+SHARE_KINDS = ("vehicle", "uniform", "sign")
+#: The most settings ``set_settings`` changes at once.
+MAX_SETTINGS = 40
 
 _DURATION = re.compile(r"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?$", re.IGNORECASE)
 _MAX_BAN_MINUTES = 3653 * 24 * 60  # "up to 10 years"; the server has the final say
@@ -93,6 +103,29 @@ def _json(value: Any, what: str) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{what} can't be sent as JSON: {exc}") from None
+
+
+def _object(value: Any, what: str) -> str:
+    """A dict, sent as JSON."""
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{what} must be a dict, got {value!r}")
+    return _json(dict(value), what)
+
+
+def _names(values: Sequence[Target], what: str) -> str:
+    """A list of names or Ids, highest first, sent as JSON."""
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence) or not values:
+        raise ValueError(f"{what} must be a list of names or Ids, highest first, got {values!r}")
+    return _json([_text(value, what) for value in values], what)
+
+
+def _which(value: Target, what: str = "item") -> str:
+    """One item of a custom list: its name, its Id, or a whole number for its position (``#1``)."""
+    if isinstance(value, bool):
+        raise ValueError(f"{what} must be a name, an Id or a position, got {value!r}")
+    if isinstance(value, int):
+        return f"#{_int_range(value, 1, 10 ** 6, what)}"
+    return _text(value, what)
 
 
 def _map_items(items: Iterable[Mapping[str, Any]], *needed: str) -> str:
@@ -213,6 +246,79 @@ class CommandHelpers:
     def group_remove(self, user: Target, group: str, *, check: bool = True) -> Any:
         """Take someone out of one of your groups (AdvancedServer)."""
         return self._send("group", "remove", _target(user, "user"), _text(group, "group"), check=check)
+
+    def make_admin(self, user: Target, *, check: bool = True) -> Any:
+        """Give someone the built-in Admin rank (the ``admin`` command)."""
+        return self._send("admin", _target(user, "user"), check=check)
+
+    def make_manager(self, user: Target, *, check: bool = True) -> Any:
+        """Give someone the built-in Manager rank (the ``manager`` command)."""
+        return self._send("manager", _target(user, "user"), check=check)
+
+    def remove_admin(self, user: Target, *, check: bool = True) -> Any:
+        """Take someone off the staff (the ``unadmin`` command). It won't remove a Manager."""
+        return self._send("unadmin", _target(user, "user"), check=check)
+
+    def remove_manager(self, user: Target, *, check: bool = True) -> Any:
+        """Take a Manager off the staff (the ``unmanager`` command). It only works on a Manager."""
+        return self._send("unmanager", _target(user, "user"), check=check)
+
+    def list_ranks(self, *, check: bool = True) -> Any:
+        """The ranks, highest first, and how many hold each, in ``Message``. ``get_staff()`` has
+        them as data."""
+        return self._send("ranks", check=check)
+
+    def create_rank(self, rank: Mapping[str, Any], *, check: bool = True) -> Any:
+        """Add a rank at the bottom (AdvancedServer)::
+
+            api.create_rank({"Name": "CID", "Colour": "#2266FF", "Permissions": ["command.kick"]})
+
+        Only ``Name`` is needed (up to 24 characters). ``Permissions`` are the keys
+        ``Staff["Ranks"]`` gives; ``Sync`` (``{"GroupId": …, "Rank": …}``) is the Roblox group that
+        gives it. Up to 50 ranks. A new name is text players read: one a minute."""
+        if not isinstance(rank, Mapping) or not str(rank.get("Name") or "").strip():
+            raise ValueError(f"rank must be a dict with a Name, got {rank!r}")
+        return self._send("ranks", "create", _object(rank, "rank"), check=check)
+
+    def edit_rank(self, rank: str, changes: Mapping[str, Any], *, check: bool = True) -> Any:
+        """Change a rank, by name or Id (AdvancedServer). What you leave out stays; ``Permissions``
+        replaces the whole list; ``"Colour": False`` or ``"Sync": False`` clears it. The built-in
+        ranks can be edited too."""
+        return self._send("ranks", "edit", _text(rank, "rank"), _object(changes, "changes"), check=check)
+
+    def delete_rank(self, rank: str, *, check: bool = True) -> Any:
+        """Delete a rank, by name or Id (AdvancedServer). Whoever held it comes off the staff."""
+        return self._send("ranks", "delete", _text(rank, "rank"), check=check)
+
+    def order_ranks(self, ranks: Sequence[str], *, check: bool = True) -> Any:
+        """Put every rank in order, highest first, by name or Id (AdvancedServer). A higher rank
+        manages the ones below it."""
+        return self._send("ranks", "order", _names(ranks, "ranks"), check=check)
+
+    def list_groups(self, *, check: bool = True) -> Any:
+        """Your groups and how many are in each, in ``Message`` (AdvancedServer). ``get_groups()``
+        has them as data."""
+        return self._send("groups", check=check)
+
+    def create_group(self, group: Mapping[str, Any], *, check: bool = True) -> Any:
+        """Add a group (AdvancedServer): ``{"Name": "Undercover Police", "Sync": {"GroupId": …,
+        "Rank": 10}}``. Only ``Name`` is needed (up to 30 characters). Up to 50 groups. Add people
+        with :meth:`group_add`."""
+        if not isinstance(group, Mapping) or not str(group.get("Name") or "").strip():
+            raise ValueError(f"group must be a dict with a Name, got {group!r}")
+        return self._send("groups", "create", _object(group, "group"), check=check)
+
+    def edit_group(self, group: str, changes: Mapping[str, Any], *, check: bool = True) -> Any:
+        """Change a group, by name or Id (AdvancedServer). ``"Sync": False`` clears its sync."""
+        return self._send("groups", "edit", _text(group, "group"), _object(changes, "changes"), check=check)
+
+    def delete_group(self, group: str, *, check: bool = True) -> Any:
+        """Delete a group, by name or Id (AdvancedServer)."""
+        return self._send("groups", "delete", _text(group, "group"), check=check)
+
+    def order_groups(self, groups: Sequence[str], *, check: bool = True) -> Any:
+        """Put every group in order, by name or Id (AdvancedServer)."""
+        return self._send("groups", "order", _names(groups, "groups"), check=check)
 
     # Players and vehicles -----------------------------------------------------
 
@@ -390,8 +496,27 @@ class CommandHelpers:
         return self._send("map", "delete", _slot(slot), check=check)
 
     def set_startup_map(self, slot: Optional[Target], *, check: bool = True) -> Any:
-        """Choose the save that loads when the server starts, or ``None`` for none (MapKit)."""
+        """Make a save the only one that loads when the server starts, or ``None`` for none
+        (MapKit)."""
         return self._send("map", "startup", _slot(slot) if slot is not None else "off", check=check)
+
+    def add_startup_map(self, slot: Target, *, check: bool = True) -> Any:
+        """Load one more save when the server starts (MapKit). They load in the order they were
+        added: the first is the one built onto, the rest are added to the map with it. The list
+        is ``get_map()["Startups"]``."""
+        return self._send("map", "startup", "add", _slot(slot), check=check)
+
+    def remove_startup_map(self, slot: Target, *, check: bool = True) -> Any:
+        """Stop a save loading when the server starts (MapKit)."""
+        return self._send("map", "startup", "remove", _slot(slot), check=check)
+
+    def merge_maps(self, first: Target, second: Target, name: Optional[str] = None, *,
+                   check: bool = True) -> Any:
+        """Make a new save from two of this server's saves (MapKit), called ``name`` or
+        ``"<first> + <second>"``. Items stay where they were built and exact duplicates in the
+        second are dropped. Neither save changes. It uses the saved versions, not unsaved changes."""
+        return self._send("map", "merge", _slot(first), _slot(second), _text(name, "name") if name else "",
+                          check=check)
 
     def discard_map_changes(self, *, check: bool = True) -> Any:
         """Take the map back to how its save was last saved (MapKit)."""
@@ -468,6 +593,111 @@ class CommandHelpers:
         """Change a Server Management setting. ``value`` is sent as JSON, so pass Python values:
         ``api.set_setting("TeamLimits", {"Police": 8})``. Lists and objects replace the whole value."""
         return self._send("setting", _target(name, "name"), json.dumps(value, ensure_ascii=False), check=check)
+
+    def set_settings(self, settings: Union[Mapping[str, Any], Sequence[Mapping[str, Any]]], *,
+                     check: bool = True) -> Any:
+        """Change up to 40 settings at once, as Server Management's Save:
+        ``api.set_settings({"Name": "Thames Valley RP", "MaxPlayers": 36})``, or a list of
+        ``{"Setting": …, "Value": …, "Rich": …}``. However many have text, it's one use of the
+        one-a-minute limit on text players read. Each is checked on its own: ``Message`` says
+        which were saved and which weren't."""
+        if isinstance(settings, Mapping):
+            count = len(settings)
+            body = _object(settings, "settings")
+        elif isinstance(settings, Sequence) and not isinstance(settings, (str, bytes)):
+            if not all(isinstance(entry, Mapping) and entry.get("Setting") for entry in settings):
+                raise ValueError("Every entry in the list needs a Setting")
+            count = len(settings)
+            body = _json([dict(entry) for entry in settings], "settings")
+        else:
+            raise ValueError(f"settings must be a dict or a list of dicts, got {settings!r}")
+        if not 1 <= count <= MAX_SETTINGS:
+            raise ValueError(f"settings must have from 1 to {MAX_SETTINGS} in it, got {count}")
+        return self._send("settings", body, check=check)
+
+    def merge_setting(self, name: str, changes: Mapping[str, Any], *, check: bool = True) -> Any:
+        """Change only some keys of a setting that's an object, leaving the rest:
+        ``api.merge_setting("TeamLimits", {"Police": 10, "Fire": "default"})``. ``"default"``
+        takes a key back to the game's own. Objects inside merge too."""
+        return self._send("merge", _target(name, "name"), _object(changes, "changes"), check=check)
+
+    def restrict_item(self, kind: str, team: str, name: str, requirement: Optional[Mapping[str, Any]] = None,
+                      *, check: bool = True) -> Any:
+        """Limit who on a team can have one of the game's own items. ``kind`` is vehicle, weapon
+        (equipment too), uniform, sign, loadable or trailer; ``name`` is the Catalogue's. With no
+        ``requirement`` it's staff only, or e.g. ``{"StaffOnly": True, "Groups": […], "XP": 500}``."""
+        return self._send("restrict", _choice(kind, RESTRICT_KINDS, "kind"), _choice(team, TEAMS, "team"),
+                          _text(name, "name"),
+                          _object(requirement, "requirement") if requirement is not None else "", check=check)
+
+    def unrestrict_item(self, kind: str, team: str, name: str, *, check: bool = True) -> Any:
+        """Let everyone on the team have one of the game's own items again."""
+        return self._send("unrestrict", _choice(kind, RESTRICT_KINDS, "kind"), _choice(team, TEAMS, "team"),
+                          _text(name, "name"), check=check)
+
+    # Your own lists: custom vehicles (FleetKit), signs, uniforms and radio channels
+    # (RoleplayKit), welcome cards (AdvancedServer), tags and thumbnails, an item at a time.
+    # ``which`` is an item's name (a card's title), its Id, or a whole number for its place (1 is
+    # the first).
+
+    def list_custom(self, kind: str, *, check: bool = True) -> Any:
+        """One of your lists, in ``Message``: vehicles, signs, cards, uniforms, channels, tags or
+        thumbnails."""
+        return self._send(_choice(kind, CUSTOM_LISTS, "kind"), check=check)
+
+    def add_custom(self, kind: str, item: Any, team: Optional[str] = None, *, check: bool = True) -> Any:
+        """Add an item at the end of a list: a dict of the setting's fields
+        (``api.add_custom("vehicles", {"Name": "Dog Van", "Base": "Fard Transport", …})``), or for
+        tags and thumbnails the tag or image ID. Uniforms are per team, so they need ``team``."""
+        chosen = _choice(kind, CUSTOM_LISTS, "kind")
+        if (chosen == "uniforms") != (team is not None):
+            raise ValueError("team is needed for uniforms, and only for them")
+        value = _text(item, "item") if chosen in PLAIN_LISTS else _object(item, "item")
+        return self._send(chosen, "add", _choice(team, TEAMS, "team") if team is not None else "", value,
+                          check=check)
+
+    def edit_custom(self, kind: str, which: Target, changes: Mapping[str, Any], *, check: bool = True) -> Any:
+        """Change an item in a list: only the fields you send change. Not for tags or thumbnails."""
+        chosen = _choice(kind, CUSTOM_LISTS, "kind")
+        if chosen in PLAIN_LISTS:
+            raise ValueError(f"{chosen} can't be edited: delete it and add it again")
+        return self._send(chosen, "edit", _which(which), _object(changes, "changes"), check=check)
+
+    def delete_custom(self, kind: str, which: Target, *, check: bool = True) -> Any:
+        """Take an item out of a list."""
+        return self._send(_choice(kind, CUSTOM_LISTS, "kind"), "delete", _which(which), check=check)
+
+    def move_custom(self, kind: str, which: Target, position: int, *, check: bool = True) -> Any:
+        """Move an item to another place in its list (1 is the first). Uniforms move within their
+        team."""
+        return self._send(_choice(kind, CUSTOM_LISTS, "kind"), "move", _which(which),
+                          _int_range(position, 1, 10 ** 6, "position"), check=check)
+
+    def set_default_channel(self, team: str, channel: str, *, check: bool = True) -> Any:
+        """The radio channel a team's radio starts on (RoleplayKit); ``"game"`` for the game's own."""
+        return self._send("channels", "default", _choice(team, TEAMS, "team"), _text(channel, "channel"),
+                          check=check)
+
+    def route_channel(self, key: str, channel: str, *, check: bool = True) -> Any:
+        """Where an alarm or callout goes on the radio, e.g. ``api.route_channel("Robbery",
+        "Firearms")`` (RoleplayKit); ``"default"`` for the team's default. The keys are the
+        RadioChannels setting's ``Routes``."""
+        return self._send("channels", "route", _target(key, "key"), _text(channel, "channel"), check=check)
+
+    def share_custom(self, kind: str, name: str, *, check: bool = True) -> Any:
+        """Make a share code for one of your custom vehicles, uniforms or signs (by name or Id), as
+        its page's Share button. The code is in ``Message``."""
+        return self._send("share", _choice(kind, SHARE_KINDS, "kind"), _text(name, "name"), check=check)
+
+    def get_custom_share_code(self, kind: str, name: str, *, check: bool = True) -> Any:
+        """A custom vehicle's, uniform's or sign's current share code, in ``Message``, without
+        making one. A design changed since it was shared has none."""
+        return self._send("sharecode", _choice(kind, SHARE_KINDS, "kind"), _text(name, "name"), check=check)
+
+    def import_custom(self, code: str, *, check: bool = True) -> Any:
+        """Add a shared vehicle, uniform or sign to yours from its code, as its page's Import. A
+        map code (``M-…``) makes a new map save, as :meth:`import_map` does."""
+        return self._send("import", _target(code, "code"), check=check)
 
     def new_join_code(self, *, check: bool = True) -> Any:
         """Replace the join code with a new random one. The new code is in ``Message``."""

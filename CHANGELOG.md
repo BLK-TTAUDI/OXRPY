@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.9.0
+
+### Server management by command
+
+Oxford's API can now do most of Server Management by command, and all of it has a helper. See
+[Commands](https://oxrpy.org/guide/commands/#changing-settings).
+
+- **Several settings at once:** `set_settings` changes up to 40, and counts as one use of the
+  one-a-minute limit on text players read.
+- **Part of a setting:** `merge_setting` changes only the keys you send, e.g. one team's limit.
+- **The game's own items:** `restrict_item` and `unrestrict_item` limit who on a team can have one.
+- **Your own lists, an item at a time:** `list_custom`, `add_custom`, `edit_custom`,
+  `delete_custom` and `move_custom` work on custom vehicles, signs, uniforms, radio channels,
+  welcome cards, tags and thumbnails, so adding one no longer means sending the whole list.
+  `set_default_channel` and `route_channel` set up the radio.
+- **Sharing:** `share_custom`, `get_custom_share_code` and `import_custom` share custom vehicles,
+  uniforms and signs with another server.
+- **Ranks and groups:** `list_ranks`, `create_rank`, `edit_rank`, `delete_rank` and `order_ranks`,
+  and the same for groups. Also `make_admin`, `make_manager`, `remove_admin` and `remove_manager`.
+
+### MapKit
+
+- **More than one save can load on start:** `add_startup_map` and `remove_startup_map`, with the
+  list in `get_map()["Startups"]`. `set_startup_map` still makes one save the only one.
+- **`merge_maps`** makes a new save from two of yours.
+
 ## 2.8.0
 
 ### MapKit
