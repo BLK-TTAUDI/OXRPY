@@ -77,6 +77,8 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
         # Awaited before each background poll (AsyncServerPool holds polls back while Oxford's
         # API is down).
         self._gate: Optional[Callable[[], Awaitable[None]]] = None
+        # Limits how many background polls run at once (AsyncServerPool, when nothing else does).
+        self._slots: Optional[asyncio.Semaphore] = None
 
     # ------------------------------------------------------------------ transport
 
@@ -95,15 +97,22 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
             # Waiting for a free connection isn't a slow answer from Oxford, so it doesn't count
             # towards the timeout. Otherwise a busy pool could take it for an outage.
             timeout = httpx.Timeout(timeout, pool=None)
-            if self._gate is not None:
+            if self._gate is not None and self._slots is None:
                 await self._gate()
+        slots = self._slots if background else None
         while True:
             if bucket is not None and not await bucket.acquire(timeout=wait_limit, priority=priority):
                 raise RateLimitError(f"Timed out waiting for a rate limit slot for {spec.path}")
             if self._ip_bucket is not None and not await self._ip_bucket.acquire(timeout=wait_limit, priority=priority):
                 raise RateLimitError(f"Timed out waiting for a rate limit slot for {spec.path}")
+            if slots is not None:
+                await slots.acquire()
             started = time.monotonic()
             try:
+                if slots is not None and self._gate is not None:
+                    # Checked once it's this poll's turn: an outage may have started meanwhile.
+                    await self._gate()
+                    started = time.monotonic()
                 response = await self.client.request(
                     spec.method,
                     self._url(spec),
@@ -123,6 +132,9 @@ class AsyncOxfordAPI(AsyncSignatures, BaseClient):
                 attempt += 1
                 await asyncio.sleep(delay)
                 continue
+            finally:
+                if slots is not None:
+                    slots.release()
 
             body = _decode(response.content)
             delay = self._response_retry_delay(spec, response.status_code, response.headers, body, attempt)

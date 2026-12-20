@@ -82,7 +82,7 @@ def test_app_key_follows_the_limit_oxford_reports():
         await api.get_players()
         assert api._limiters["data"].rate == 100
         assert api._limiters["get"].rate == 100  # all GETs share one limit with an app key
-        assert api._limiters["data"].capacity == 200
+        assert api._limiters["data"].capacity == 170  # 85% of Oxford's burst of 200
 
     asyncio.run(main())
 
@@ -566,10 +566,71 @@ def test_waiting_for_a_connection_doesnt_count_as_a_slow_answer():
     asyncio.run(main())
 
 
-def test_pool_allows_many_connections():
+def test_big_pools_spread_servers_over_several_clients(monkeypatch):
+    monkeypatch.setattr(oxrpy.pool, "SERVERS_PER_CLIENT", 2)
+    monkeypatch.setattr(oxrpy.pool, "MAX_CLIENTS", 3)
+
     async def main():
-        async with AsyncServerPool() as pool:
-            assert pool.client._transport._pool._max_connections == 1000
+        async with AsyncServerPool(rate_limit="none") as pool:
+            clients = [pool.add(str(i), f"k{i}").client for i in range(8)]
+            assert clients[0] is clients[1] is pool.client  # small pools share one
+            assert len({id(c) for c in clients}) == 3
+            assert clients[6] is clients[7] is pool.client  # back to the first once all are made
+            assert (await pool.update_key("3", "new")).client is clients[3]
+            assert all(c._transport._pool._max_connections == 200 for c in clients)
+        assert all(c.is_closed for c in clients)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("paced", [False, True])
+def test_only_unpaced_pools_limit_how_many_polls_run_at_once(monkeypatch, paced):
+    monkeypatch.setattr(oxrpy.pool, "POLLS_OWN_CLIENT", 3)
+    running = {"now": 0, "most": 0}
+
+    async def handler(request):
+        running["now"] += 1
+        running["most"] = max(running["most"], running["now"])
+        await asyncio.sleep(0.02)
+        running["now"] -= 1
+        return httpx.Response(200, json=TOP)
+
+    async def main():
+        shared = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        async with AsyncServerPool(client=shared, rate_limit="auto" if paced else "none") as pool:
+            apis = [pool.add(str(i), f"k{i}") for i in range(10)]
+            assert len(await pool.each(lambda api: api.get_server_data("Events"))) == 10
+            assert running["most"] == (10 if paced else 3)
+            running["most"] = 0
+            await asyncio.gather(*(api.get_server() for api in apis))
+            assert running["most"] == 10  # your own requests never wait for a slot
+
+    asyncio.run(main())
+
+
+def test_polls_waiting_for_a_slot_notice_an_outage(monkeypatch):
+    """Once Oxford is down, polls already queued for a slot are held back like any other."""
+    monkeypatch.setattr(oxrpy.pool, "POLLS_OWN_CLIENT", 2)
+    monkeypatch.setattr(oxrpy.pool, "OUTAGE_FAILURES", 3)
+    calls = {"n": 0}
+
+    async def handler(request):
+        calls["n"] += 1
+        await asyncio.sleep(0.01)
+        return httpx.Response(500, json={})
+
+    async def main():
+        shared = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        async with AsyncServerPool(client=shared, rate_limit="none") as pool:
+            for i in range(40):
+                pool.add(str(i), f"k{i}")
+            pool.on("Kill")(lambda server, entry: None)
+            task = asyncio.create_task(pool.run_forever())
+            await asyncio.sleep(0.5)
+            assert pool.stats.api_down  # seen long before half the servers have failed
+            assert calls["n"] <= 6
+            pool.stop()
+            await task
 
     asyncio.run(main())
 
@@ -600,3 +661,42 @@ def test_offline_servers_dont_skew_the_average_interval(monkeypatch):
         await task
 
     asyncio.run(main())
+
+
+# ---------------------------------------------------------------- bursts and order
+
+def test_bursts_stay_a_little_under_oxfords():
+    api = oxrpy.OxfordAPI("sk_test")
+    assert [api._limiters[k].capacity for k in ("data", "get", "command")] == [1.7, 12.75, 1]
+    app = oxrpy.OxfordAPI("sk_test", app_key="oxa_" + "a" * 40)
+    assert [app._limiters[k].capacity for k in ("data", "command")] == [34, 4.25]
+    pool = AsyncServerPool(app_key="oxa_" + "a" * 40, client=object())
+    assert pool._shared_limiters["data"].capacity == 34
+    assert pool._ip_bucket.capacity == 25.5
+
+
+def test_entries_past_the_cursor_wait_so_logs_stay_in_order():
+    """One log had more new entries than fit, so Cursor stops at 12 and the rest come next time."""
+    def kills(*seqs):
+        return [{"Seq": s, "Type": "Kill"} for s in seqs]
+
+    joins = [{"Seq": 14, "Type": "Join"}, {"Seq": 11, "Type": "Join"}]
+    api, _ = client(
+        make_response(body=dict(TOP, Cursor=9, KillLogs=kills(9), JoinLogs=[])),
+        make_response(body=dict(TOP, Cursor=12, KillLogs=kills(12, 10), JoinLogs=joins)),
+        make_response(body=dict(TOP, Cursor=15, KillLogs=kills(15, 13), JoinLogs=joins[:1])),
+    )
+    follower = api.follow("KillLogs", "JoinLogs")
+    seen = []
+    for _ in range(3):
+        _, new = follower.poll()
+        seen.append([entry["Seq"] for _, entry in oxrpy.events.ordered_entries(new)])
+    assert seen == [[9], [10, 11, 12], [13, 14, 15]]
+
+
+def test_entries_are_never_held_back_if_the_cursor_is_stuck():
+    stuck = dict(TOP, Cursor=9, KillLogs=[{"Seq": 10, "Type": "Kill"}])
+    api, _ = client(make_response(body=dict(TOP, Cursor=9, KillLogs=[])), make_response(body=stuck),
+                    make_response(body=stuck))
+    follower = api.follow("KillLogs")
+    assert [len(follower.poll()[1]["KillLogs"]) for _ in range(3)] == [0, 1, 0]

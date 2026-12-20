@@ -125,12 +125,20 @@ class _FollowerBase:
 
     def _process(self, data: ServerData) -> Dict[str, List[dict]]:
         new: Dict[str, List[dict]] = {}
+        # When one log has more new entries than fit, Cursor stops at the last one sent. Entries
+        # past it in other logs come again with the next poll, so leave them until then: handling
+        # them now would put them ahead of older entries still to come.
+        stop = data.get("Cursor") if self.cursor is not None else None
+        if stop is not None and self.cursor is not None and stop <= self.cursor:
+            stop = None
         for log in self.logs:
             entries = data.get(log) or []
             fresh = []
             for entry in reversed(entries):  # the API sends newest first
                 seq = entry.get("Seq")
                 if seq is not None and seq <= self.handled.get(log, -1):
+                    continue
+                if seq is not None and stop is not None and seq > stop:
                     continue
                 if seq is not None:
                     self.handled[log] = seq

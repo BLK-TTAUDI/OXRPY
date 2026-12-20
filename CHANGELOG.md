@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.9.1
+
+- **Big pools no longer freeze.** With an Unlimited or custom app key and `rate_limit="none"`,
+  `AsyncServerPool` could stop answering once it had more than about 1,000 servers. It now spreads
+  them over several HTTP clients, and limits how many polls run at once. Requests you make yourself
+  don't wait for that limit.
+- **Outages are noticed sooner in big pools:** after 50 failed polls in a row, rather than half of
+  the servers.
+- **Faster async requests:** `oxrpy[async]` now installs `sniffio`. httpx is a lot slower without it,
+  but recent versions stopped installing it.
+- **No more 429 when reads start.** Bursts now stop a little short of Oxford's own limit.
+- **Events stay in order in a rush.** When one log had more new entries than fit in a response (100,
+  unless you set `limit`), entries from other logs could arrive ahead of older ones.
+
 ## 2.9.0
 
 ### Server management by command

@@ -9,6 +9,15 @@ import threading
 import time
 from typing import List, Optional, Tuple
 
+#: How much of Oxford's burst to use. Their bucket starts refilling when the first request
+#: arrives, a little after ours does, so using all of it ends in a 429 at every start.
+BURST_SHARE = 0.85
+
+
+def safe_burst(burst: float) -> float:
+    """The burst to allow ourselves when Oxford allows ``burst``."""
+    return max(1.0, burst * BURST_SHARE)
+
 
 class TokenBucket:
     """A thread-safe token bucket: ``rate`` tokens a second, holding up to ``capacity``."""

@@ -40,7 +40,7 @@ from ._base import BACKGROUND, BASE_URL, RequestInfo, ServerData
 from .aio import AsyncOxfordAPI, httpx
 from .events import Handlers
 from .follower import PERMANENT_ERRORS, is_api_problem
-from .ratelimit import AsyncTokenBucket
+from .ratelimit import AsyncTokenBucket, safe_burst
 
 logger = logging.getLogger("oxrpy")
 
@@ -49,10 +49,20 @@ T = TypeVar("T")
 #: Every request from one IP address, whatever the key: 30 a second.
 IP_REQUESTS_PER_SECOND = 30
 
-#: Connections the pool opens at once, at most, and how many it keeps open between requests.
-#: httpx's own defaults (100 and 20) are too few for thousands of servers.
-MAX_CONNECTIONS = 1000
-KEEP_CONNECTIONS = 100
+#: httpx looks through every connection and every waiting request each time one starts or ends, so
+#: one client with thousands of servers spends all its time on that and stops answering. The pool
+#: uses several small clients instead, adding one for every ``SERVERS_PER_CLIENT`` servers.
+SERVERS_PER_CLIENT = 100
+MAX_CLIENTS = 10
+#: Connections each client opens at once, at most, and keeps open between requests.
+CLIENT_CONNECTIONS = 200
+#: Background polls each client runs at once when there's no rate limit to pace them.
+POLLS_PER_CLIENT = 20
+#: The same for a client of your own, which every server shares.
+POLLS_OWN_CLIENT = 50
+
+#: This many failed polls in a row, from any servers, always counts as an outage.
+OUTAGE_FAILURES = 50
 
 
 def _file_name(name: str) -> str:
@@ -126,7 +136,7 @@ class _OutageGate:
             if not self._probing:
                 return  # a poll that was already on its way when the gate closed
             self._probing = False
-        elif self.failures < max(3, (servers + 1) // 2):
+        elif self.failures < max(3, min(OUTAGE_FAILURES, (servers + 1) // 2)):
             return
         just_closed = not self.closed
         self.delay = min(self.MAX_DELAY, max(self.MIN_DELAY, self.delay * 2))
@@ -241,15 +251,21 @@ class AsyncServerPool:
             "app_key": app_key, "rate_limit": rate_limit, "timeout": timeout,
             "max_retries": max_retries, "base_url": base_url,
         }
-        self._owns_client = client is None
-        self.client = client if client is not None else httpx.AsyncClient(
-            limits=httpx.Limits(max_connections=MAX_CONNECTIONS, max_keepalive_connections=KEEP_CONNECTIONS))
         pacing = rate_limit == "auto"
+        self._paced = pacing
+        self._owns_client = client is None
+        self._ssl: Any = httpx.create_ssl_context() if client is None else None  # slow to make, so shared
+        self._clients: List[Tuple[Any, Optional[asyncio.Semaphore]]] = []
+        self._added = 0
+        #: The first client, used for :meth:`verify` too. Big pools make more of their own.
+        self.client = client if client is not None else self._new_client()
+        self._clients.append((self.client, self._new_slots()))
         self._shared_limiters: Optional[Dict[str, Any]] = None
         if pacing and app_key:
-            shared = AsyncTokenBucket(20, 40)
-            self._shared_limiters = {"data": shared, "get": shared, "command": AsyncTokenBucket(2, 5)}
-        self._ip_bucket = AsyncTokenBucket(IP_REQUESTS_PER_SECOND, IP_REQUESTS_PER_SECOND) if pacing else None
+            shared = AsyncTokenBucket(20, safe_burst(40))
+            self._shared_limiters = {"data": shared, "get": shared, "command": AsyncTokenBucket(2, safe_burst(5))}
+        self._ip_bucket = (AsyncTokenBucket(IP_REQUESTS_PER_SECOND, safe_burst(IP_REQUESTS_PER_SECOND))
+                           if pacing else None)
 
         self._servers: Dict[str, AsyncOxfordAPI] = {}
         self._handlers = Handlers()
@@ -272,7 +288,7 @@ class AsyncServerPool:
         name = str(name)
         if name in self._servers:
             raise ValueError(f"There's already a server called {name!r} in the pool")
-        api = self._client(server_key)
+        api = self._client(server_key, *self._next_client())
         self._servers[name] = api
         self._stats[name] = ServerStats()
         self.failed.pop(name, None)
@@ -280,9 +296,28 @@ class AsyncServerPool:
             self._start(name)
         return api
 
-    def _client(self, server_key: str) -> AsyncOxfordAPI:
+    def _new_client(self) -> Any:
+        return httpx.AsyncClient(verify=self._ssl, limits=httpx.Limits(
+            max_connections=CLIENT_CONNECTIONS, max_keepalive_connections=CLIENT_CONNECTIONS))
+
+    def _new_slots(self) -> Optional[asyncio.Semaphore]:
+        """A limit on how many background polls a client runs at once, if nothing else paces them."""
+        if self._paced:
+            return None
+        return asyncio.Semaphore(POLLS_PER_CLIENT if self._owns_client else POLLS_OWN_CLIENT)
+
+    def _next_client(self) -> Tuple[Any, Optional[asyncio.Semaphore]]:
+        """The HTTP client for the next server added (and its slots), making another if it's time."""
+        index = (self._added // SERVERS_PER_CLIENT) % MAX_CLIENTS if self._owns_client else 0
+        self._added += 1
+        if index == len(self._clients):
+            self._clients.append((self._new_client(), self._new_slots()))
+        return self._clients[index]
+
+    def _client(self, server_key: str, client: Any, slots: Optional[asyncio.Semaphore]) -> AsyncOxfordAPI:
         """A client for one server, sharing the pool's connections and rate limits."""
-        api = AsyncOxfordAPI(server_key, client=self.client, **self._options)
+        api = AsyncOxfordAPI(server_key, client=client, **self._options)
+        api._slots = slots
         if self._shared_limiters is not None:
             api._limiters = self._shared_limiters
         api._ip_bucket = self._ip_bucket
@@ -303,7 +338,7 @@ class AsyncServerPool:
             oxrpy.AuthenticationError: The key is wrong, was regenerated, or the server doesn't
                 have the API package.
         """
-        data = await self._client(server_key).get_server()
+        data = await self._client(server_key, *self._clients[0]).get_server()
         return data["Server"]
 
     async def update_key(self, name: str, server_key: str) -> AsyncOxfordAPI:
@@ -313,7 +348,7 @@ class AsyncServerPool:
         name = str(name)
         old = self._servers[name]
         await self._stop_server(name)
-        api = self._client(server_key)
+        api = self._client(server_key, old.client, old._slots)
         api.latest = old.latest
         if getattr(old, "cursor", None) is not None:
             api.cursor = old.cursor  # type: ignore[attr-defined]
@@ -625,7 +660,8 @@ class AsyncServerPool:
         self.stop()
         await self._stop_all()
         if self._owns_client:
-            await self.client.aclose()
+            for client, _ in self._clients:
+                await client.aclose()
 
     async def __aenter__(self) -> "AsyncServerPool":
         return self

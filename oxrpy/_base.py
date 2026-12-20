@@ -35,6 +35,7 @@ from .errors import (
 from .events import Handlers
 from .live import LiveState
 from . import lookup
+from .ratelimit import safe_burst
 from .sync import plan_group_changes, plan_staff_changes
 
 logger = logging.getLogger("oxrpy")
@@ -320,11 +321,11 @@ class BaseClient(CommandHelpers):
         if rate_limit == "auto":
             if self.has_app_key:
                 # Standard app tier: GETs 20/s burst 40 (all GETs share it), commands 2/s burst 5.
-                shared = bucket(20, 40)
-                return {"data": shared, "get": shared, "command": bucket(2, 5)}
+                shared = bucket(20, safe_burst(40))
+                return {"data": shared, "get": shared, "command": bucket(2, safe_burst(5))}
             return {
-                "data": bucket(1, 2),  # GET /v1/server with parameters
-                "get": bucket(5, 15),  # every other GET
+                "data": bucket(1, safe_burst(2)),  # GET /v1/server with parameters
+                "get": bucket(5, safe_burst(15)),  # every other GET
                 "command": bucket(1, 1),  # POST /v1/server/command
             }
         if isinstance(rate_limit, (int, float)) and not isinstance(rate_limit, bool):
@@ -341,7 +342,7 @@ class BaseClient(CommandHelpers):
         bucket = self._limiters.get(kind)
         if bucket is None or not limit or limit <= 0 or abs(limit - bucket.rate) <= bucket.rate * 0.01:
             return
-        burst = limit * (2.5 if kind == "command" else 2)
+        burst = safe_burst(limit * (2.5 if kind == "command" else 2))
         logger.info("Oxford reports a %s limit of %g a second; using it instead of %g", kind, limit, bucket.rate)
         bucket.set_rate(limit, burst)
 
